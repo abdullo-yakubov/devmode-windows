@@ -5,6 +5,7 @@
     <Project Path="src/DevMode.Cli/DevMode.Cli.csproj" />
     <Project Path="src/DevMode.Domain/DevMode.Domain.csproj" />
     <Project Path="src/DevMode.Infrastructure.Windows/DevMode.Infrastructure.Windows.csproj" />
+    <Project Path="src/DevMode.Tray/DevMode.Tray.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DevMode.Application.Tests/DevMode.Application.Tests.csproj" />

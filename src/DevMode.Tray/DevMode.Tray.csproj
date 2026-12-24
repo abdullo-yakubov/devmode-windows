@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- Для значка в трее хватает Windows Forms: он легче WPF и держит меньше памяти. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>DevMode.Tray</RootNamespace>
+    <AssemblyName>DevMode.Tray</AssemblyName>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DevMode.Application\DevMode.Application.csproj" />
+  </ItemGroup>
+
+</Project>
