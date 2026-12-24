@@ -21,7 +21,14 @@ public sealed record AgentResponse(
     bool Hot,
     double FreedTodayMegabytes,
     IReadOnlyList<string> Profiles,
-    IReadOnlyList<string> Notifications);
+    IReadOnlyList<string> Notifications)
+{
+    /// <summary>Проект, правила которого добавлены к режиму (например, FAIZA).</summary>
+    public string? ActiveProject { get; init; }
+
+    /// <summary>Режим включился от батареи.</summary>
+    public bool ActiveIsBattery { get; init; }
+}
 
 /// <summary>
 /// Очередь уведомлений агента (перерыв, перегрев, нехватка памяти, авто-режим).
@@ -69,7 +76,8 @@ public sealed class AgentRequestHandler(
     IStatsStore stats,
     AutoModeDecider autoMode,
     AgentEvents events,
-    TimeProvider clock)
+    TimeProvider clock,
+    BatteryModeDecider? battery = null)
 {
     public const double LowMemoryAvailablePercent = 15;
     public const double HotCelsius = 85;
@@ -97,7 +105,11 @@ public sealed class AgentRequestHandler(
                             ok: false);
                     }
 
-                    if (active?.AutoStarted == true)
+                    if (active?.IsBattery == true)
+                    {
+                        battery?.SuppressUntilCharger();
+                    }
+                    else if (active?.AutoStarted == true)
                     {
                         autoMode.SuppressUntilTriggerRestarts(active.ProfileId);
                     }
@@ -120,7 +132,11 @@ public sealed class AgentRequestHandler(
         }
     }
 
-    public AgentResponse Status(string message, bool ok = true)
+    /// <param name="drainEvents">
+    /// Забрать уведомления из очереди. Трей забирает их сам, а Telegram-бот только смотрит,
+    /// чтобы не «съесть» всплывающие подсказки.
+    /// </param>
+    public AgentResponse Status(string message, bool ok = true, bool drainEvents = true)
     {
         var memory = metrics.GetMemoryStatus();
         var celsius = temperature.ReadCelsius();
@@ -138,7 +154,7 @@ public sealed class AgentRequestHandler(
             ok,
             message,
             active?.ProfileId,
-            active?.AutoStarted ?? false,
+            active?.IsAutoMode ?? false,
             Math.Round(memory.UsedPercent, 1),
             Math.Round(memory.AvailableBytes / 1024d / 1024d),
             celsius is null ? null : Math.Round(celsius.Value, 1),
@@ -146,7 +162,11 @@ public sealed class AgentRequestHandler(
             celsius >= HotCelsius,
             Math.Round(Math.Max(freedToday, current) / 1024d / 1024d),
             profiles.GetAll().Select(p => p.Id).ToList(),
-            events.Drain());
+            drainEvents ? events.Drain() : [])
+        {
+            ActiveProject = active?.ProjectName,
+            ActiveIsBattery = active?.IsBattery ?? false,
+        };
     }
 }
 

@@ -55,9 +55,9 @@ public sealed class AutoModeDecider(TimeProvider clock)
                 : new AutoModeAction.Nothing();
         }
 
-        if (!active.AutoStarted)
+        if (!active.IsAutoMode)
         {
-            return new AutoModeAction.Nothing(); // ручной режим не трогаем
+            return new AutoModeAction.Nothing(); // ручной режим и режим от батареи не трогаем
         }
 
         if (triggered is null && _triggerLastSeen is { } seen && now - seen >= StopGrace)

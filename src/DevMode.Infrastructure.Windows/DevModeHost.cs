@@ -25,6 +25,9 @@ public sealed class DevModeHost : IDisposable
         Stats = new JsonStatsStore(Path.Combine(StateDirectory, "stats.json"), clock);
         History = new JsonUsageHistory(Path.Combine(StateDirectory, "usage.json"));
         Settings = new SettingsStore(Path.Combine(StateDirectory, "settings.json"));
+        MemoryHistory = new JsonMemoryHistoryStore(Path.Combine(StateDirectory, "memory-history.json"), clock);
+        StartupLog = new FileStartupChangeLog(Path.Combine(StateDirectory, "startup-changes.json"));
+        Wsl = new WslLimiter(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wslconfig"));
         Startup = new WindowsStartupManager(clock);
         Jobs = new WindowsJobRunner();
         _temperature = new AcpiTemperatureSensor();
@@ -38,7 +41,13 @@ public sealed class DevModeHost : IDisposable
             Journal,
             Stats,
             History,
-            clock));
+            clock)
+        {
+            Windows = new WindowsEditorWindows(),
+        })
+        {
+            ProjectProfilesEnabled = () => Settings.Load().ProjectProfilesEnabled,
+        };
     }
 
     public string StateDirectory { get; }
@@ -63,9 +72,35 @@ public sealed class DevModeHost : IDisposable
 
     public IStartupManager Startup { get; }
 
+    /// <summary>Замеры памяти для графика за неделю.</summary>
+    public IMemoryHistoryStore MemoryHistory { get; }
+
+    /// <summary>Что выключила чистка автозагрузки (для `devmode startup undo`).</summary>
+    public IStartupChangeLog StartupLog { get; }
+
+    /// <summary>Лимит памяти WSL 2 и Docker в %USERPROFILE%\.wslconfig.</summary>
+    public WslLimiter Wsl { get; }
+
+    public static bool IsElevated => NativeMethods.IsUserAnAdmin();
+
+    /// <summary>График памяти за 7 дней, заканчивая сегодняшним.</summary>
+    public WeeklyMemory Week() =>
+        WeeklyMemoryReport.Build(MemoryHistory.Load(), DateOnly.FromDateTime(DateTime.Now), TimeZoneInfo.Local);
+
+    /// <summary>Сохраняет график в SVG в папке отчётов и возвращает путь к файлу.</summary>
+    public string SaveWeekSvg()
+    {
+        Directory.CreateDirectory(ReportsDirectory);
+        var path = Path.Combine(ReportsDirectory, $"memory-week-{DateTime.Now:yyyy-MM-dd}.svg");
+        File.WriteAllText(path, WeeklyMemoryReport.Svg(Week()));
+        return path;
+    }
+
     public IJobRunner Jobs { get; }
 
     public ITemperatureSensor Temperature => _temperature;
+
+    public IPowerSource Power { get; } = new WindowsPowerSource();
 
     public ModeService Modes { get; }
 

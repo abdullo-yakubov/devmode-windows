@@ -11,6 +11,7 @@ public sealed class Profile
     private IReadOnlyList<string> _throttle = [];
     private IReadOnlyList<string> _stopServices = [];
     private IReadOnlyList<string> _autoStartOn = [];
+    private IReadOnlyList<ProjectRule> _projects = [];
 
     /// <summary>Короткое имя для командной строки: dev, study, quiet.</summary>
     public required string Id { get; init; }
@@ -81,6 +82,99 @@ public sealed class Profile
     }
 
     public PowerSettings? Power { get; init; }
+
+    /// <summary>
+    /// Профили под проекты: если в заголовке окна редактора есть имя проекта (например, FAIZA),
+    /// к профилю добавляются правила этого проекта. Работает, когда включена настройка `projects`.
+    /// </summary>
+    public IReadOnlyList<ProjectRule> Projects
+    {
+        get => _projects;
+        init => _projects = value ?? [];
+    }
+
+    /// <summary>
+    /// Профиль с правилами проекта поверх. Проект точнее профиля, поэтому его списки главнее:
+    /// то, что проекту нужно, не усыпляется, а то, что проекту мешает, не остаётся в белом списке.
+    /// </summary>
+    public Profile WithProject(ProjectRule project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var keep = Set(project.Allow);
+        var sleep = Set(project.Suspend);
+        var keepServices = Set(project.KeepServices);
+
+        return new Profile
+        {
+            Id = Id,
+            DisplayName = $"{DisplayName} · {project.Name}",
+            Description = Description,
+            Allow = Allow.Where(n => !sleep.Contains(Strip(n))).Concat(project.Allow).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Suspend = Suspend.Where(n => !keep.Contains(Strip(n))).Concat(project.Suspend.Where(n => !keep.Contains(Strip(n))))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Throttle = Throttle.Where(n => !keep.Contains(Strip(n)) && !sleep.Contains(Strip(n))).ToList(),
+            DefaultAction = DefaultAction,
+            MinimumMegabytesToSuspend = MinimumMegabytesToSuspend,
+            Smart = Smart,
+            SuspendScore = SuspendScore,
+            ThrottleScore = ThrottleScore,
+            StopServices = StopServices.Where(n => !keepServices.Contains(n)).ToList(),
+            AutoStartOn = AutoStartOn,
+            Power = Power,
+            Projects = [],
+        };
+    }
+
+    private static HashSet<string> Set(IEnumerable<string> names) => new(names.Select(Strip), StringComparer.OrdinalIgnoreCase);
+
+    private static string Strip(string name) =>
+        name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+}
+
+/// <summary>
+/// Правила одного проекта. Пример: открыл решение FAIZA — нужны PostgreSQL и Docker,
+/// а игры и мессенджеры можно усыпить.
+/// </summary>
+public sealed class ProjectRule
+{
+    private IReadOnlyList<string> _match = [];
+    private IReadOnlyList<string> _allow = [];
+    private IReadOnlyList<string> _suspend = [];
+    private IReadOnlyList<string> _keepServices = [];
+
+    /// <summary>Имя проекта для статуса и отчёта.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// Слова, по которым проект узнаётся в заголовке окна редактора
+    /// (VS Code пишет «Program.cs - FAIZA - Visual Studio Code»). Регистр не важен.
+    /// </summary>
+    public IReadOnlyList<string> Match
+    {
+        get => _match;
+        init => _match = value ?? [];
+    }
+
+    /// <summary>Программы, которые нужны проекту: их не трогаем.</summary>
+    public IReadOnlyList<string> Allow
+    {
+        get => _allow;
+        init => _allow = value ?? [];
+    }
+
+    /// <summary>Программы, которые проекту мешают: усыпляем.</summary>
+    public IReadOnlyList<string> Suspend
+    {
+        get => _suspend;
+        init => _suspend = value ?? [];
+    }
+
+    /// <summary>Службы из профиля, которые для этого проекта не останавливаем.</summary>
+    public IReadOnlyList<string> KeepServices
+    {
+        get => _keepServices;
+        init => _keepServices = value ?? [];
+    }
 }
 
 /// <summary>Настройки питания профиля (аналог tuned / power-profiles-daemon).</summary>

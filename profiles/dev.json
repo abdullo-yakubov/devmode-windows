@@ -29,5 +29,18 @@
   "stopServices": [ "SysMain", "WSearch", "DiagTrack" ],
   "power": {
     "maxProcessorStatePercent": 99
-  }
+  },
+  // Профили под проект (включаются настройкой `devmode settings projects on`).
+  // Проект узнаётся по заголовку окна VS Code, Visual Studio или Rider.
+  "projects": [
+    {
+      "name": "FAIZA",
+      "match": [ "FAIZA" ],
+      // Проекту нужны база и Docker: не трогаем, даже если профиль их ограничивает.
+      "allow": [ "postgres", "pgAdmin4", "docker", "com.docker.backend", "Docker Desktop", "vmmem", "vmmemWSL", "chrome", "msedge" ],
+      // Браузер нужен для Swagger и фронтенда, остальное — как в профиле.
+      "suspend": [],
+      "keepServices": []
+    }
+  ]
 }

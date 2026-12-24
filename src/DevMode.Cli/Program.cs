@@ -31,9 +31,13 @@ try
         "explain" when args.Length > 1 => Commands.Explain(host, args[1], args.Length > 2 ? args[2] : "dev"),
         "measure" when args.Length > 1 => Commands.Measure(host, args[1], IntOption(args, "--seconds", 30)),
         "report" => Commands.Report(host, IntOption(args, "--days-ago", 0)),
-        "startup" => Commands.Startup(host, args.Skip(1).ToArray()),
+        "startup" => Commands.Startup(host, args.Skip(1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray(), dryRun),
         "run" => Commands.Run(host, args),
         "settings" => Commands.Settings(host, args.Skip(1).ToArray()),
+        "project" => Commands.Project(host, args.Length > 1 ? args[1] : "dev"),
+        "wsl" => Commands.Wsl(host, args.Skip(1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray(), dryRun),
+        "week" => Commands.Week(host),
+        "telegram" when args.Length > 1 && args[1].Equals("test", StringComparison.OrdinalIgnoreCase) => Commands.TelegramTest(host),
         _ => Commands.Help(),
     };
 }
@@ -69,8 +73,17 @@ internal static class Commands
         Console.WriteLine(celsius is null ? "Температура: нет данных от ноутбука" : $"Температура (зона ACPI): {celsius:F0} °C");
         Console.WriteLine(session is null
             ? "Режим: обычный"
-            : $"Режим: {session.ProfileId}{(session.AutoStarted ? " (авто)" : string.Empty)}, с {session.StartedAt.ToLocalTime():HH:mm}, изменений: {session.Entries.Count}");
+            : $"Режим: {session.ProfileId}{(session.ProjectName is { } project ? $" · {project}" : string.Empty)}{Who(session)}, с {session.StartedAt.ToLocalTime():HH:mm}, изменений: {session.Entries.Count}");
+        var power = host.Power.GetStatus();
+        if (power.Line != PowerLine.Unknown)
+        {
+            var charge = power.BatteryPercent is { } percent ? $", заряд {percent}%" : string.Empty;
+            Console.WriteLine($"Питание: {(power.Line == PowerLine.Battery ? "от батареи" : "от сети")}{charge}");
+        }
+
         return 0;
+
+        static string Who(JournalSession s) => s.IsBattery ? " (от батареи)" : s.AutoStarted ? " (авто)" : string.Empty;
     }
 
     public static int Top(DevModeHost host, int count)
@@ -104,7 +117,7 @@ internal static class Commands
 
     public static int On(DevModeHost host, string profileId, bool dryRun)
     {
-        var profile = FindProfile(host, profileId);
+        var profile = host.Modes.Resolve(FindProfile(host, profileId));
         var plan = host.Modes.Preview(profile);
         var toSuspend = plan.Where(a => a.Kind == ProcessActionKind.Suspend).ToList();
         var toThrottle = plan.Where(a => a.Kind == ProcessActionKind.Throttle).ToList();
@@ -135,7 +148,7 @@ internal static class Commands
             return 0;
         }
 
-        var result = host.Modes.Apply(profile);
+        var result = host.Modes.Apply(FindProfile(host, profileId));
         Console.WriteLine();
         Console.WriteLine($"Готово. Усыплено: {result.Suspended}, ограничено: {result.Throttled}, служб остановлено: {result.ServicesStopped}, пропущено: {result.Failed}.");
         Console.WriteLine($"Свободная память: {Mb(result.AvailableBytesBefore)} → {Mb(result.AvailableBytesAfter)}");
@@ -150,6 +163,15 @@ internal static class Commands
 
     public static int Off(DevModeHost host)
     {
+        // Если агент запущен, выключаем через него: тогда авто-режим и режим от батареи
+        // знают, что ты выключил их сам, и не включатся снова через полминуты.
+        var viaAgent = AgentPipe.SendAsync(new AgentRequest("off"), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        if (viaAgent is not null)
+        {
+            (viaAgent.Ok ? Console.Out : Console.Error).WriteLine(viaAgent.Message);
+            return viaAgent.Ok ? 0 : 1;
+        }
+
         var wasActive = host.Modes.Active is not null;
         var restored = host.Modes.Rollback();
         if (host.Modes.Active is { } remaining)
@@ -227,9 +249,52 @@ internal static class Commands
         return 0;
     }
 
-    public static int Startup(DevModeHost host, string[] args)
+    public static int Startup(DevModeHost host, string[] args, bool dryRun)
     {
         var sub = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+        var cleaner = new StartupCleaner(host.Startup, host.StartupLog, DevModeHost.IsElevated);
+        switch (sub)
+        {
+            case "suggest":
+                var advice = StartupAdvisor.Advise(host.Startup.List()).Where(a => a.Entry.Enabled).ToList();
+                foreach (var group in advice.GroupBy(a => a.Verdict))
+                {
+                    Console.WriteLine(group.Key switch
+                    {
+                        StartupVerdict.Suggest => "Можно не запускать с Windows:",
+                        StartupVerdict.Unknown => "Неизвестные (решай сам):",
+                        _ => "Нужны системе, не трогаем:",
+                    });
+                    foreach (var a in group)
+                    {
+                        Console.WriteLine($"  {a.Entry.Name,-34} {a.Reason}");
+                    }
+                }
+
+                Console.WriteLine();
+                Console.WriteLine("Ничего не изменено. Выключить предложенное: devmode startup clean (сначала можно с --dry-run)");
+                return 0;
+
+            case "clean":
+                var result = cleaner.Clean(dryRun);
+                Console.WriteLine(result.Disabled.Count == 0
+                    ? "Лишнего в автозагрузке не найдено."
+                    : $"{(dryRun ? "Будут выключены" : "Выключены")}: {string.Join(", ", result.Disabled.Select(a => a.Entry.Name))}");
+                foreach (var skipped in result.Skipped)
+                {
+                    Console.WriteLine($"  пропущено: {skipped}");
+                }
+
+                Console.WriteLine(dryRun
+                    ? "Пробный прогон: ничего не изменено."
+                    : "Изменения вступят в силу при следующем входе в Windows. Вернуть всё: devmode startup undo");
+                return 0;
+
+            case "undo":
+                Console.WriteLine($"Снова включено программ: {cleaner.Undo()}.");
+                return 0;
+        }
+
         var entries = host.Startup.List();
         if (sub == "list")
         {
@@ -241,6 +306,7 @@ internal static class Commands
 
             Console.WriteLine();
             Console.WriteLine("Отключить: devmode startup disable <имя>   Включить: devmode startup enable <имя>");
+            Console.WriteLine("Что можно убрать: devmode startup suggest");
             return 0;
         }
 
@@ -306,11 +372,142 @@ internal static class Commands
         Console.WriteLine($"automode-notify  {OnOff(settings.NotifyAutoMode)}   сообщать о включении авто-режима");
         Console.WriteLine($"hotkey           {settings.Hotkey}   горячая клавиша (работает, когда открыт трей)");
         Console.WriteLine($"hotkey-profile   {settings.HotkeyProfile}");
+        Console.WriteLine($"projects         {OnOff(settings.ProjectProfilesEnabled)}   профили под проект (FAIZA → база и Docker не трогаем)");
+        Console.WriteLine($"battery          {OnOff(settings.BatteryModeEnabled)}   режим от батареи (отключил зарядку — фон урезан)");
+        Console.WriteLine($"battery-notify   {OnOff(settings.NotifyBattery)}   сообщать о режиме от батареи");
+        Console.WriteLine($"battery-profile  {settings.BatteryProfile}");
+        Console.WriteLine($"telegram         {OnOff(settings.TelegramEnabled)}   Telegram-бот: отчёт за день, /status");
+        Console.WriteLine($"telegram-token   {TokenState(settings)}");
+        Console.WriteLine($"telegram-chat    {(settings.TelegramChatId is { } chat ? chat.ToString(CultureInfo.InvariantCulture) : "не задан")}");
+        Console.WriteLine($"telegram-time    {settings.TelegramReportTime}   во сколько присылать отчёт");
         Console.WriteLine();
         Console.WriteLine("Пример: devmode settings break off");
         return 0;
 
         static string OnOff(bool value) => value ? "вкл " : "выкл";
+
+        // Сам токен никогда не показываем: только задан он или нет.
+        static string TokenState(DevModeSettings s) =>
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(DevModeSettings.TelegramTokenVariable))
+                ? $"задан в переменной {DevModeSettings.TelegramTokenVariable} (скрыт)"
+                : s.TelegramToken is null ? "не задан" : "задан (скрыт)";
+    }
+
+    public static int Wsl(DevModeHost host, string[] args, bool dryRun)
+    {
+        var sub = args.Length > 0 ? args[0].ToLowerInvariant() : "show";
+        var recommended = WslConfigEditor.Recommend(host.Metrics.GetMemoryStatus().TotalBytes);
+        switch (sub)
+        {
+            case "limit":
+                var size = args.Length > 1 ? args[1].ToUpperInvariant() : recommended;
+                if (!WslConfigEditor.IsValidSize(size))
+                {
+                    throw new InvalidOperationException($"Размер «{args[1]}» не подходит. Пример: devmode wsl limit 3GB");
+                }
+
+                var result = host.Wsl.Apply(size, autoReclaim: true, dryRun);
+                Console.WriteLine($"Лимит памяти WSL и Docker: {result.OldMemory ?? "не задан (до половины памяти)"} → {result.NewMemory}");
+                if (dryRun)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine(result.NewText);
+                    Console.WriteLine("Пробный прогон: файл .wslconfig не изменён.");
+                    return 0;
+                }
+
+                Console.WriteLine(result.Changed
+                    ? $"Готово. Копия прежнего файла: {host.Wsl.BackupPath}"
+                    : "Лимит уже такой, ничего не изменено.");
+                Console.WriteLine("Чтобы лимит заработал, закрой Docker Desktop и выполни: wsl --shutdown");
+                Console.WriteLine("Вернуть как было: devmode wsl undo");
+                return 0;
+
+            case "undo":
+                Console.WriteLine(host.Wsl.Undo()
+                    ? "Файл .wslconfig возвращён как был. Применится после: wsl --shutdown"
+                    : "Копии нет: DevMode не менял .wslconfig.");
+                return 0;
+
+            default:
+                Console.WriteLine($"Сейчас: {host.Wsl.Current ?? "лимит не задан, WSL и Docker могут занять до половины памяти"}");
+                Console.WriteLine($"Совет для этого ноутбука: {recommended}");
+                Console.WriteLine($"Поставить: devmode wsl limit {recommended} (сначала можно с --dry-run)");
+                return 0;
+        }
+    }
+
+    public static int Week(DevModeHost host)
+    {
+        Console.WriteLine(WeeklyMemoryReport.Text(host.Week()));
+        Console.WriteLine();
+        Console.WriteLine($"График в SVG: {host.SaveWeekSvg()}");
+        return 0;
+    }
+
+    public static int Project(DevModeHost host, string profileId)
+    {
+        var profile = FindProfile(host, profileId);
+        if (profile.Projects.Count == 0)
+        {
+            Console.WriteLine($"В профиле «{profile.Id}» нет проектов. Пример раздела \"projects\" — в profiles/dev.json и README.");
+            return 0;
+        }
+
+        var enabled = host.Settings.Load().ProjectProfilesEnabled;
+        var titles = new WindowsEditorWindows().GetEditorTitles();
+        var project = ProjectDetector.Detect(profile.Projects, titles);
+        Console.WriteLine($"Профили под проект: {(enabled ? "включены" : "выключены (включить: devmode settings projects on)")}");
+        Console.WriteLine($"Окна редакторов: {(titles.Count == 0 ? "не найдены" : string.Join(" | ", titles.Take(5)))}");
+        if (project is null)
+        {
+            Console.WriteLine($"Проект не узнан. Известные: {string.Join(", ", profile.Projects.Select(p => p.Name))}");
+            return 0;
+        }
+
+        Console.WriteLine($"Проект: {project.Name}");
+        Console.WriteLine($"  не трогаем: {string.Join(", ", project.Allow)}");
+        if (project.Suspend.Count > 0)
+        {
+            Console.WriteLine($"  усыпляем: {string.Join(", ", project.Suspend)}");
+        }
+
+        if (project.KeepServices.Count > 0)
+        {
+            Console.WriteLine($"  не останавливаем службы: {string.Join(", ", project.KeepServices)}");
+        }
+
+        return 0;
+    }
+
+    public static int TelegramTest(DevModeHost host)
+    {
+        var settings = host.Settings.Load();
+        var token = settings.ResolveTelegramToken();
+        if (!TelegramTokenFormat.IsValid(token))
+        {
+            throw new InvalidOperationException("Токен не задан или записан неверно. Шаги — в README, раздел «Telegram-бот».");
+        }
+
+        if (settings.TelegramChatId is not { } chat)
+        {
+            throw new InvalidOperationException("Не задан chat id. Напиши боту /start — он пришлёт команду с твоим chat id.");
+        }
+
+        try
+        {
+            var gateway = new DevMode.Infrastructure.Telegram.TelegramBotGateway(token!);
+            gateway.SendAsync(chat, "DevMode на связи. Бот настроен правильно.", CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or Telegram.Bot.Exceptions.ApiRequestException or TaskCanceledException)
+        {
+            throw new InvalidOperationException($"Telegram не принял сообщение: {SecretRedactor.Redact(ex.Message, token)}", ex);
+        }
+
+        Console.WriteLine(settings.TelegramEnabled
+            ? "Сообщение отправлено. Проверь Telegram."
+            : "Сообщение отправлено. Чтобы бот работал постоянно: devmode settings telegram on");
+        return 0;
     }
 
     public static int Help()
@@ -327,8 +524,13 @@ internal static class Commands
               devmode measure <профиль> [--seconds 30]  замер «до/после» с отчётом в Markdown
               devmode report [--days-ago 0]        отчёт за день: сколько памяти сэкономлено
               devmode startup list|disable|enable <имя>  автозагрузка, как в диспетчере задач
+              devmode startup suggest|clean|undo   что убрать из автозагрузки, убрать (с --dry-run), вернуть
+              devmode wsl [limit 3GB|undo] [--dry-run]  лимит памяти для WSL и Docker в .wslconfig
+              devmode week                         график памяти за неделю и главные пожиратели
               devmode run [--cpu 70] [--mem 1536] -- <команда>  запуск с лимитами (как cgroups)
-              devmode settings [<имя> <значение>]  напоминания, авто-режим, горячая клавиша
+              devmode settings [<имя> <значение>]  напоминания, авто-режим, батарея, проекты, Telegram
+              devmode project [профиль]            какой проект открыт в редакторе и что для него не трогаем
+              devmode telegram test                проверить бота: прислать тестовое сообщение
             """);
         return 0;
     }

@@ -33,6 +33,48 @@ public sealed class DevModeSettings
     /// <summary>Профиль для горячей клавиши.</summary>
     public string HotkeyProfile { get; set; } = "dev";
 
+    /// <summary>Профили под проект: узнавать проект по окну редактора и добавлять его правила. По умолчанию выключено.</summary>
+    public bool ProjectProfilesEnabled { get; set; }
+
+    /// <summary>Режим от батареи: отключил зарядку — фон урезается сам. По умолчанию выключен.</summary>
+    public bool BatteryModeEnabled { get; set; }
+
+    /// <summary>Сообщать, когда режим от батареи включился или выключился.</summary>
+    public bool NotifyBattery { get; set; } = true;
+
+    /// <summary>Профиль для режима от батареи.</summary>
+    public string BatteryProfile { get; set; } = "battery";
+
+    /// <summary>Telegram-бот: отчёт за день и команды /status, /report. По умолчанию выключен.</summary>
+    public bool TelegramEnabled { get; set; }
+
+    /// <summary>
+    /// Токен бота от BotFather. Хранится только в этом локальном файле (или в переменной
+    /// окружения DEVMODE_TELEGRAM_TOKEN) и нигде не выводится. В репозиторий не попадает.
+    /// </summary>
+    public string? TelegramToken { get; set; }
+
+    /// <summary>Твой chat id: бот отвечает и пишет только в этот чат.</summary>
+    public long? TelegramChatId { get; set; }
+
+    /// <summary>Во сколько присылать отчёт за день (местное время, ЧЧ:ММ).</summary>
+    public string TelegramReportTime { get; set; } = "21:00";
+
+    /// <summary>Переменная окружения с токеном: удобно, чтобы токен не лежал даже в файле настроек.</summary>
+    public const string TelegramTokenVariable = "DEVMODE_TELEGRAM_TOKEN";
+
+    /// <summary>Токен из переменной окружения, а если её нет — из настроек.</summary>
+    public string? ResolveTelegramToken()
+    {
+        var fromEnvironment = Environment.GetEnvironmentVariable(TelegramTokenVariable);
+        return string.IsNullOrWhiteSpace(fromEnvironment) ? TelegramToken : fromEnvironment.Trim();
+    }
+
+    /// <summary>Время отчёта или null, если записано неверно.</summary>
+    public TimeOnly? ParseReportTime() =>
+        TimeOnly.TryParseExact(TelegramReportTime, "H:mm", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var time) ? time : null;
+
     /// <summary>Меняет одну настройку по имени. Возвращает false, если имя или значение неверные.</summary>
     public bool TrySet(string name, string value)
     {
@@ -52,6 +94,25 @@ public sealed class DevModeSettings
                 return true;
             case "hotkey-profile" when value.Length > 0:
                 HotkeyProfile = value;
+                return true;
+            case "projects": return TryBool(value, v => ProjectProfilesEnabled = v);
+            case "battery": return TryBool(value, v => BatteryModeEnabled = v);
+            case "battery-notify": return TryBool(value, v => NotifyBattery = v);
+            case "battery-profile" when value.Length > 0:
+                BatteryProfile = value;
+                return true;
+            case "telegram": return TryBool(value, v => TelegramEnabled = v);
+            case "telegram-token" when TelegramTokenFormat.IsValid(value):
+                TelegramToken = value.Trim();
+                return true;
+            case "telegram-token" when value is "-" or "none" or "нет":
+                TelegramToken = null;
+                return true;
+            case "telegram-chat" when long.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var chat) && chat != 0:
+                TelegramChatId = chat;
+                return true;
+            case "telegram-time" when TimeOnly.TryParseExact(value, "H:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _):
+                TelegramReportTime = value;
                 return true;
             default:
                 return false;

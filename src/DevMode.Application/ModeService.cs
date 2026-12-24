@@ -27,7 +27,11 @@ public sealed record ModeDependencies(
     IJournalStore Journal,
     IStatsStore Stats,
     IUsageHistory History,
-    TimeProvider Clock);
+    TimeProvider Clock)
+{
+    /// <summary>Заголовки окон редакторов для профилей под проект. Null — проекты не определяются.</summary>
+    public IWindowTitles? Windows { get; init; }
+}
 
 /// <summary>
 /// Включает и выключает режимы. Главное правило: сначала запись в журнал, потом действие.
@@ -50,14 +54,37 @@ public sealed class ModeService
     /// <summary>Пауза после изменений, чтобы Windows пересчитала память. В тестах — ноль.</summary>
     public TimeSpan Settle { get; init; } = SettleDelay;
 
+    /// <summary>Включена ли настройка `projects` (читается при каждом включении режима).</summary>
+    public Func<bool> ProjectProfilesEnabled { get; init; } = static () => false;
+
     public JournalSession? Active => _d.Journal.Load();
 
-    public IReadOnlyList<PlannedProcessAction> Preview(Profile profile, bool measureCpu = true) =>
-        _planner.Plan(_d.Processes.GetProcesses(measureCpu), profile);
-
-    public ApplyResult Apply(Profile profile, bool autoStarted = false)
+    /// <summary>Проект, который сейчас открыт в редакторе, если для него есть правила в профиле.</summary>
+    public ProjectRule? DetectProject(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        if (profile.Projects.Count == 0 || _d.Windows is null || !ProjectProfilesEnabled())
+        {
+            return null;
+        }
+
+        return ProjectDetector.Detect(profile.Projects, _d.Windows.GetEditorTitles());
+    }
+
+    /// <summary>Профиль, который реально применится: с правилами открытого проекта поверх.</summary>
+    public Profile Resolve(Profile profile) => DetectProject(profile) is { } project ? profile.WithProject(project) : profile;
+
+    public IReadOnlyList<PlannedProcessAction> Preview(Profile profile, bool measureCpu = true) =>
+        _planner.Plan(_d.Processes.GetProcesses(measureCpu), Resolve(profile));
+
+    public ApplyResult Apply(Profile profile, bool autoStarted = false) =>
+        Apply(profile, autoStarted ? SessionStartReason.AutoMode : SessionStartReason.Manual);
+
+    public ApplyResult Apply(Profile profile, SessionStartReason reason)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        var project = DetectProject(profile);
+        var effective = project is null ? profile : profile.WithProject(project);
         lock (_gate)
         {
             if (_d.Journal.Load() is { } existing)
@@ -72,15 +99,17 @@ public sealed class ModeService
                 SessionId = Guid.NewGuid(),
                 ProfileId = profile.Id,
                 StartedAt = _d.Clock.GetUtcNow(),
-                AutoStarted = autoStarted,
+                AutoStarted = reason != SessionStartReason.Manual,
+                StartReason = reason,
+                ProjectName = project?.Name,
                 AvailableBytesBefore = before,
             };
             _d.Journal.Save(session); // пустая сессия = «режим начат», важно для отката после сбоя
 
             var errors = new List<string>();
-            ApplyPower(profile, session, errors);
-            var services = ApplyServices(profile, session, errors);
-            var (suspended, throttled) = ApplyProcesses(profile, session, errors);
+            ApplyPower(effective, session, errors);
+            var services = ApplyServices(effective, session, errors);
+            var (suspended, throttled) = ApplyProcesses(effective, session, errors);
 
             if (Settle > TimeSpan.Zero)
             {
@@ -137,6 +166,8 @@ public sealed class ModeService
                 session.AutoStarted)
             {
                 SessionId = session.SessionId,
+                StartReason = session.StartReason,
+                ProjectName = session.ProjectName,
             });
             _d.Journal.Clear();
             return restored;
@@ -209,7 +240,7 @@ public sealed class ModeService
     private (int Suspended, int Throttled) ApplyProcesses(Profile profile, JournalSession session, List<string> errors)
     {
         int suspended = 0, throttled = 0;
-        foreach (var action in Preview(profile).Where(a => a.Kind != ProcessActionKind.Keep))
+        foreach (var action in _planner.Plan(_d.Processes.GetProcesses(measureCpu: true), profile).Where(a => a.Kind != ProcessActionKind.Keep))
         {
             var startTime = _d.Processes.GetStartTime(action.Process.Pid);
             if (startTime is null)
