@@ -20,7 +20,7 @@ builder.Services.AddSingleton(sp =>
     var host = sp.GetRequiredService<DevModeHost>();
     return new AgentRequestHandler(host.Modes, host.Profiles, host.Metrics, host.Temperature, host.Stats,
         sp.GetRequiredService<AutoModeDecider>(), sp.GetRequiredService<AgentEvents>(), sp.GetRequiredService<TimeProvider>(),
-        sp.GetRequiredService<BatteryModeDecider>());
+        sp.GetRequiredService<BatteryModeDecider>(), host.Trimmer);
 });
 builder.Services.AddHostedService<CrashRecoveryService>();
 builder.Services.AddHostedService<PipeServerService>();

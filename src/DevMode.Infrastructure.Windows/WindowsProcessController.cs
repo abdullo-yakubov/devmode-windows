@@ -129,18 +129,20 @@ public sealed class WindowsProcessController : IProcessController
         }
     }
 
-    private static void TrimWorkingSet(int pid)
+    public bool Trim(int pid) => TrimWorkingSet(pid);
+
+    private static bool TrimWorkingSet(int pid)
     {
         var handle = NativeMethods.OpenProcess(
             NativeMethods.ProcessQueryLimitedInformation | NativeMethods.ProcessSetQuota, false, (uint)pid);
         if (handle == IntPtr.Zero)
         {
-            return; // не критично: процесс спит, просто память не освободится
+            return false; // не критично: нет доступа или процесс уже завершился
         }
 
         try
         {
-            NativeMethods.EmptyWorkingSet(handle);
+            return NativeMethods.EmptyWorkingSet(handle);
         }
         finally
         {

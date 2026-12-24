@@ -334,7 +334,7 @@ public sealed class StorageTests
         var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "profiles"));
         var profiles = new JsonProfileStore(dir).GetAll();
 
-        Assert.Equal(["battery", "build", "dev", "quiet", "study"], profiles.Select(p => p.Id));
+        Assert.Equal(["battery", "build", "call", "dev", "quiet", "study"], profiles.Select(p => p.Id));
         Assert.All(profiles, profile =>
         {
             Assert.NotNull(profile.Allow);

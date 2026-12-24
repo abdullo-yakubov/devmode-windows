@@ -39,20 +39,22 @@ public sealed class AutoModeDecider(TimeProvider clock)
             ActionPlanner.ToSet(p.AutoStartOn).Overlaps(running));
         var now = clock.GetUtcNow();
 
-        if (triggered is not null)
+        if (_suppressedProfile is not null && !profiles.Any(p =>
+                string.Equals(p.Id, _suppressedProfile, StringComparison.Ordinal) && p.AutoStartOn.Count > 0 &&
+                ActionPlanner.ToSet(p.AutoStartOn).Overlaps(running)))
         {
-            _triggerLastSeen = now;
-        }
-        else
-        {
-            _suppressedProfile = null; // триггер закрыт: следующее открытие снова включит режим
+            _suppressedProfile = null; // его триггер закрыт: следующее открытие снова включит режим
         }
 
         if (active is null)
         {
-            return triggered is not null && !string.Equals(triggered.Id, _suppressedProfile, StringComparison.Ordinal)
-                ? new AutoModeAction.Start(triggered)
-                : new AutoModeAction.Nothing();
+            if (triggered is null || string.Equals(triggered.Id, _suppressedProfile, StringComparison.Ordinal))
+            {
+                return new AutoModeAction.Nothing();
+            }
+
+            _triggerLastSeen = now;
+            return new AutoModeAction.Start(triggered);
         }
 
         if (!active.IsAutoMode)
@@ -60,7 +62,17 @@ public sealed class AutoModeDecider(TimeProvider clock)
             return new AutoModeAction.Nothing(); // ручной режим и режим от батареи не трогаем
         }
 
-        if (triggered is null && _triggerLastSeen is { } seen && now - seen >= StopGrace)
+        // Смотрим триггер именно включённого профиля: если «Созвон» включился от Zoom,
+        // открытый VS Code (триггер «Разработки») не должен держать его включённым.
+        var own = profiles.FirstOrDefault(p => string.Equals(p.Id, active.ProfileId, StringComparison.Ordinal));
+        if (own is not null && own.AutoStartOn.Count > 0 && ActionPlanner.ToSet(own.AutoStartOn).Overlaps(running))
+        {
+            _triggerLastSeen = now;
+            return new AutoModeAction.Nothing();
+        }
+
+        _triggerLastSeen ??= now; // агент перезапустился посреди авто-режима: отсчёт с этого момента
+        if (now - _triggerLastSeen >= StopGrace)
         {
             _triggerLastSeen = null;
             return new AutoModeAction.Stop("программы-триггеры закрыты дольше 2 минут");

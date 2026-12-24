@@ -77,7 +77,8 @@ public sealed class AgentRequestHandler(
     AutoModeDecider autoMode,
     AgentEvents events,
     TimeProvider clock,
-    BatteryModeDecider? battery = null)
+    BatteryModeDecider? battery = null,
+    MemoryTrimmer? trimmer = null)
 {
     public const double LowMemoryAvailablePercent = 15;
     public const double HotCelsius = 85;
@@ -117,6 +118,15 @@ public sealed class AgentRequestHandler(
                     return Status(active is null
                         ? "Режим не был включён."
                         : $"Восстановлено изменений: {restored}.");
+
+                case "trim" when trimmer is not null:
+                    // Белый список берём у включённого режима, иначе у профиля из запроса (обычно dev).
+                    var keepFor = (modes.Active is { } running ? profiles.Find(running.ProfileId) : null)
+                        ?? profiles.Find(request.ProfileId ?? "dev");
+                    var trim = trimmer.TrimNow(keepFor);
+                    return Status(trim.Trimmed == 0
+                        ? "Сжимать нечего: фоновые программы и так занимают мало."
+                        : $"Сжато программ: {trim.Trimmed}, освобождено ~{trim.FreedBytes / 1024 / 1024} МБ.");
 
                 case "status":
                 case "profiles":
