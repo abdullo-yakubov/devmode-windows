@@ -17,9 +17,16 @@ namespace DevMode.Application;
 [JsonSerializable(typeof(JournalSession))]
 [JsonSerializable(typeof(List<SessionStat>))]
 [JsonSerializable(typeof(Dictionary<string, UsageRecord>))]
+public sealed partial class DevModeJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// Протокол агента: компактный JSON в одну строку. Отдельный контекст без отступов,
+/// потому что в Windows перевод строки — "\r\n", и отформатированный JSON разорвал бы строку.
+/// </summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = false)]
 [JsonSerializable(typeof(AgentRequest))]
 [JsonSerializable(typeof(AgentResponse))]
-public sealed partial class DevModeJsonContext : JsonSerializerContext;
+public sealed partial class AgentJsonContext : JsonSerializerContext;
 
 /// <summary>Атомарная запись файла: временный файл + переименование. Сбой не оставит битый JSON.</summary>
 internal static class AtomicFile

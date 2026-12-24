@@ -161,9 +161,9 @@ public static class AgentPipe
             return null; // агент не запущен
         }
 
-        await WriteAsync(client, JsonSerializer.Serialize(request, DevModeJsonContext.Default.AgentRequest), token).ConfigureAwait(false);
+        await WriteAsync(client, JsonSerializer.Serialize(request, AgentJsonContext.Default.AgentRequest), token).ConfigureAwait(false);
         var line = await ReadAsync(client, token).ConfigureAwait(false);
-        return line is null ? null : JsonSerializer.Deserialize(line, DevModeJsonContext.Default.AgentResponse);
+        return line is null ? null : JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentResponse);
     }
 
     public static async Task ServeOnceAsync(Func<AgentRequest, AgentResponse> handle, CancellationToken token)
@@ -182,7 +182,7 @@ public static class AgentPipe
         AgentResponse response;
         try
         {
-            var request = JsonSerializer.Deserialize(line, DevModeJsonContext.Default.AgentRequest)
+            var request = JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentRequest)
                 ?? throw new JsonException("пустой запрос");
             response = handle(request);
         }
@@ -191,12 +191,13 @@ public static class AgentPipe
             response = new AgentResponse(false, $"Неверный запрос: {ex.Message}", null, false, 0, 0, null, false, false, 0, [], []);
         }
 
-        await WriteAsync(server, JsonSerializer.Serialize(response, DevModeJsonContext.Default.AgentResponse), token).ConfigureAwait(false);
+        await WriteAsync(server, JsonSerializer.Serialize(response, AgentJsonContext.Default.AgentResponse), token).ConfigureAwait(false);
     }
 
     private static async Task WriteAsync(Stream stream, string json, CancellationToken token)
     {
-        var bytes = Encoding.UTF8.GetBytes(json.Replace('\n', ' ') + "\n");
+        // Переводы строк внутри значений JSON экранированы, но на всякий случай убираем и сырые.
+        var bytes = Encoding.UTF8.GetBytes(json.Replace('\r', ' ').Replace('\n', ' ') + "\n");
         await stream.WriteAsync(bytes, token).ConfigureAwait(false);
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
