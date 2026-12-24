@@ -18,7 +18,14 @@ public sealed partial class CrashRecoveryService(DevModeHost host, ILogger<Crash
         if (session is not null)
         {
             var restored = host.Modes.Rollback();
-            LogRecovered(session.ProfileId, restored);
+            if (host.Modes.Active is { } remaining)
+            {
+                LogRecoveryIncomplete(session.ProfileId, restored, remaining.Entries.Count);
+            }
+            else
+            {
+                LogRecovered(session.ProfileId, restored);
+            }
         }
 
         return Task.CompletedTask;
@@ -32,6 +39,9 @@ public sealed partial class CrashRecoveryService(DevModeHost host, ILogger<Crash
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Найден незакрытый режим {Profile}, восстановлено изменений: {Count}")]
     private partial void LogRecovered(string profile, int count);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Не удалось полностью восстановить режим {Profile}: восстановлено {Restored}, осталось {Remaining}")]
+    private partial void LogRecoveryIncomplete(string profile, int restored, int remaining);
 }
 
 /// <summary>Отвечает трею и консоли через именованный канал (только для текущего пользователя).</summary>
@@ -82,6 +92,8 @@ public sealed partial class MonitorService(
     private readonly BreakReminder _break = new(clock);
     private bool _lowMemoryWarned;
     private bool _hotWarned;
+    private string? _lastSettingsError;
+    private string? _lastAutoStopError;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -102,6 +114,20 @@ public sealed partial class MonitorService(
     private void Tick()
     {
         var settings = host.Settings.Load();
+        if (host.Settings.LastLoadError is { } settingsError)
+        {
+            if (!string.Equals(settingsError, _lastSettingsError, StringComparison.Ordinal))
+            {
+                LogSettingsLoadFailed(settingsError);
+                events.Publish(settingsError);
+                _lastSettingsError = settingsError;
+            }
+        }
+        else
+        {
+            _lastSettingsError = null;
+        }
+
         var active = host.Modes.Active;
 
         if (DevModeHost.ForegroundProcessName() is { } foreground)
@@ -140,6 +166,20 @@ public sealed partial class MonitorService(
 
             case AutoModeAction.Stop stop:
                 host.Modes.Rollback();
+                if (host.Modes.Active is { } remaining)
+                {
+                    var errorKey = $"{remaining.ProfileId}:{remaining.Entries.Count}";
+                    if (!string.Equals(errorKey, _lastAutoStopError, StringComparison.Ordinal))
+                    {
+                        LogAutoStopIncomplete(stop.Reason, remaining.Entries.Count);
+                        events.Publish($"Авто-режим не удалось полностью выключить. Осталось восстановить изменений: {remaining.Entries.Count}.");
+                        _lastAutoStopError = errorKey;
+                    }
+
+                    break;
+                }
+
+                _lastAutoStopError = null;
                 LogAutoStopped(stop.Reason);
                 if (settings.NotifyAutoMode)
                 {
@@ -201,6 +241,12 @@ public sealed partial class MonitorService(
     [LoggerMessage(Level = LogLevel.Information, Message = "Авто-режим: выключен, {Reason}")]
     private partial void LogAutoStopped(string reason);
 
+    [LoggerMessage(Level = LogLevel.Error, Message = "Авто-режим не удалось выключить ({Reason}), осталось восстановить изменений: {Remaining}")]
+    private partial void LogAutoStopIncomplete(string reason, int remaining);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Шаг мониторинга не выполнен: {Message}")]
     private partial void LogTickFailed(string message);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Настройки не загружены: {Message}")]
+    private partial void LogSettingsLoadFailed(string message);
 }

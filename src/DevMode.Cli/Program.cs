@@ -150,8 +150,15 @@ internal static class Commands
 
     public static int Off(DevModeHost host)
     {
+        var wasActive = host.Modes.Active is not null;
         var restored = host.Modes.Rollback();
-        Console.WriteLine(restored == 0 ? "Режим не был включён." : $"Восстановлено изменений: {restored}.");
+        if (host.Modes.Active is { } remaining)
+        {
+            Console.Error.WriteLine($"Не удалось восстановить все изменения. Осталось: {remaining.Entries.Count}. Повторите `devmode off`.");
+            return 1;
+        }
+
+        Console.WriteLine(wasActive ? $"Восстановлено изменений: {restored}." : "Режим не был включён.");
         return 0;
     }
 
@@ -275,6 +282,11 @@ internal static class Commands
     public static int Settings(DevModeHost host, string[] args)
     {
         var settings = host.Settings.Load();
+        if (host.Settings.LastLoadError is { } loadError)
+        {
+            Console.Error.WriteLine($"Предупреждение: {loadError}");
+        }
+
         if (args.Length >= 2)
         {
             if (!settings.TrySet(args[0], args[1]))

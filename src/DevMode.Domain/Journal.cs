@@ -32,6 +32,8 @@ public sealed record JournalEntry(
 /// <summary>Сессия режима: какой профиль включён и что изменено.</summary>
 public sealed class JournalSession
 {
+    public Guid SessionId { get; init; }
+
     public required string ProfileId { get; init; }
 
     public DateTimeOffset StartedAt { get; init; } = DateTimeOffset.UtcNow;
@@ -65,5 +67,7 @@ public sealed record SessionStat(
     int SuspendedCount,
     bool AutoStarted)
 {
+    public Guid SessionId { get; init; }
+
     public TimeSpan Duration => EndedAt - StartedAt;
 }

@@ -90,12 +90,21 @@ public sealed class AgentRequestHandler(
                 case "off":
                     var active = modes.Active;
                     var restored = modes.Rollback();
+                    if (modes.Active is { } remaining)
+                    {
+                        return Status(
+                            $"Осталось восстановить изменений: {remaining.Entries.Count}. Повторите выключение режима «{remaining.ProfileId}».",
+                            ok: false);
+                    }
+
                     if (active?.AutoStarted == true)
                     {
                         autoMode.SuppressUntilTriggerRestarts(active.ProfileId);
                     }
 
-                    return Status(restored == 0 ? "Режим не был включён." : $"Восстановлено изменений: {restored}.");
+                    return Status(active is null
+                        ? "Режим не был включён."
+                        : $"Восстановлено изменений: {restored}.");
 
                 case "status":
                 case "profiles":

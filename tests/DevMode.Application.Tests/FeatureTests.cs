@@ -16,7 +16,7 @@ public sealed class AutoModeTests
 
         Assert.IsType<AutoModeAction.Start>(auto.Next([Proc(1, "Code")], [Dev], active: null));
 
-        var session = new JournalSession { ProfileId = "dev", AutoStarted = true };
+        var session = new JournalSession { ProfileId = "dev", AutoStarted = true, SessionId = Guid.NewGuid() };
         Assert.IsType<AutoModeAction.Nothing>(auto.Next([], [Dev], session)); // только что закрыли
 
         _clock.Advance(TimeSpan.FromMinutes(1));
@@ -107,6 +107,29 @@ public sealed class SettingsTests
 
         Assert.False(loaded.NotifyBreak);
         Assert.Equal(90, loaded.BreakAfterMinutes);
+    }
+
+    [Fact]
+    public void Auto_mode_is_disabled_by_default()
+    {
+        Assert.False(new DevModeSettings().AutoModeEnabled);
+    }
+
+    [Fact]
+    public void Invalid_settings_are_reported_without_overwriting_the_file()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"devmode-settings-{Guid.NewGuid():N}.json");
+        const string invalid = "{";
+        File.WriteAllText(path, invalid);
+        var store = new SettingsStore(path);
+
+        var settings = store.Load();
+
+        Assert.False(settings.AutoModeEnabled);
+        Assert.NotNull(store.LastLoadError);
+        Assert.Throws<InvalidOperationException>(() => store.Save(settings));
+        Assert.Equal(invalid, File.ReadAllText(path));
+        File.Delete(path);
     }
 
     [Theory]
@@ -206,6 +229,25 @@ public sealed class AgentTests
     }
 
     [Fact]
+    public void Agent_reports_incomplete_rollback_instead_of_claiming_success()
+    {
+        var rig = new Rig();
+        rig.Services.States["SysMain"] = ServiceRunState.Running;
+        var profile = new Profile { Id = "dev", DisplayName = "Разработка", StopServices = ["SysMain"] };
+        var modes = rig.CreateModes();
+        var handler = new AgentRequestHandler(modes, new InMemoryProfiles(profile), rig.Metrics,
+            new FixedTemperature(50), rig.Stats, new AutoModeDecider(rig.Clock), new AgentEvents(), rig.Clock);
+        handler.Handle(new AgentRequest("on", "dev"));
+        rig.Services.OnStart = _ => throw new InvalidOperationException("temporary failure");
+
+        var response = handler.Handle(new AgentRequest("off"));
+
+        Assert.False(response.Ok);
+        Assert.Equal("dev", response.ActiveProfile);
+        Assert.Contains("Осталось восстановить", response.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Unknown_profile_is_an_error_not_a_crash()
     {
         var (handler, _, _) = Create();
@@ -281,6 +323,7 @@ public sealed class StorageTests
 
         Assert.NotNull(loaded);
         Assert.True(loaded.AutoStarted);
+        Assert.Equal(session.SessionId, loaded.SessionId);
         Assert.Equal("Telegram", Assert.Single(loaded.Entries).TargetName);
         Assert.Null(store.Load());
     }
@@ -292,7 +335,57 @@ public sealed class StorageTests
         var profiles = new JsonProfileStore(dir).GetAll();
 
         Assert.Equal(["build", "dev", "quiet", "study"], profiles.Select(p => p.Id));
+        Assert.All(profiles, profile =>
+        {
+            Assert.NotNull(profile.Allow);
+            Assert.NotNull(profile.Suspend);
+            Assert.NotNull(profile.Throttle);
+            Assert.NotNull(profile.StopServices);
+            Assert.NotNull(profile.AutoStartOn);
+        });
         Assert.True(profiles.Single(p => p.Id == "dev").Smart);
         Assert.Contains("Code", profiles.Single(p => p.Id == "dev").AutoStartOn);
+    }
+
+    [Fact]
+    public void Null_profile_lists_are_normalized_to_empty_lists()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"devmode-profiles-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "quiet.json"),
+            """{"id":"quiet","displayName":"Тихий","allow":null,"suspend":null,"throttle":null,"stopServices":null,"autoStartOn":null}""");
+
+        try
+        {
+            var profile = Assert.Single(new JsonProfileStore(dir).GetAll());
+
+            Assert.Empty(profile.Allow);
+            Assert.Empty(profile.Suspend);
+            Assert.Empty(profile.Throttle);
+            Assert.Empty(profile.StopServices);
+            Assert.Empty(profile.AutoStartOn);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Stats_append_is_idempotent_for_a_journal_session()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"devmode-stats-{Guid.NewGuid():N}.json");
+        var store = new JsonStatsStore(path, TimeProvider.System);
+        var stat = new SessionStat("dev", Now, Now.AddMinutes(10), 1024, 1, false)
+        {
+            SessionId = Guid.NewGuid(),
+        };
+
+        store.Append(stat);
+        store.Append(stat);
+        var loaded = store.Load();
+        File.Delete(path);
+
+        Assert.Single(loaded);
     }
 }

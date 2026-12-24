@@ -6,6 +6,12 @@ namespace DevMode.Domain;
 /// </summary>
 public sealed class Profile
 {
+    private IReadOnlyList<string> _allow = [];
+    private IReadOnlyList<string> _suspend = [];
+    private IReadOnlyList<string> _throttle = [];
+    private IReadOnlyList<string> _stopServices = [];
+    private IReadOnlyList<string> _autoStartOn = [];
+
     /// <summary>Короткое имя для командной строки: dev, study, quiet.</summary>
     public required string Id { get; init; }
 
@@ -14,13 +20,25 @@ public sealed class Profile
     public string? Description { get; init; }
 
     /// <summary>Белый список: эти программы и все их дочерние процессы не трогаем.</summary>
-    public IReadOnlyList<string> Allow { get; init; } = [];
+    public IReadOnlyList<string> Allow
+    {
+        get => _allow;
+        init => _allow = value ?? [];
+    }
 
     /// <summary>Эти программы приостанавливаем, даже если они не в фоне.</summary>
-    public IReadOnlyList<string> Suspend { get; init; } = [];
+    public IReadOnlyList<string> Suspend
+    {
+        get => _suspend;
+        init => _suspend = value ?? [];
+    }
 
     /// <summary>Эти программы только ограничиваем (EcoQoS), но не усыпляем.</summary>
-    public IReadOnlyList<string> Throttle { get; init; } = [];
+    public IReadOnlyList<string> Throttle
+    {
+        get => _throttle;
+        init => _throttle = value ?? [];
+    }
 
     /// <summary>Что делать с остальными фоновыми программами пользователя.</summary>
     public ProcessActionKind DefaultAction { get; init; } = ProcessActionKind.Throttle;
@@ -46,13 +64,21 @@ public sealed class Profile
     /// Службы, которые останавливаются на время режима (нужны права администратора).
     /// Защищённые службы из <see cref="ProtectedServices"/> пропускаются всегда.
     /// </summary>
-    public IReadOnlyList<string> StopServices { get; init; } = [];
+    public IReadOnlyList<string> StopServices
+    {
+        get => _stopServices;
+        init => _stopServices = value ?? [];
+    }
 
     /// <summary>
     /// Авто-режим: если запущена любая из этих программ, агент включает профиль сам,
     /// а когда все они закрыты дольше 2 минут — выключает. Пример: ["Code"].
     /// </summary>
-    public IReadOnlyList<string> AutoStartOn { get; init; } = [];
+    public IReadOnlyList<string> AutoStartOn
+    {
+        get => _autoStartOn;
+        init => _autoStartOn = value ?? [];
+    }
 
     public PowerSettings? Power { get; init; }
 }

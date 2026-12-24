@@ -78,13 +78,17 @@ public sealed class WindowsProcessController : IProcessController
         }
     }
 
-    public string Throttle(int pid)
+    public string GetPriority(int pid)
     {
         using var process = Process.GetProcessById(pid);
-        var original = process.PriorityClass.ToString();
+        return process.PriorityClass.ToString();
+    }
+
+    public void Throttle(int pid)
+    {
+        using var process = Process.GetProcessById(pid);
         process.PriorityClass = ProcessPriorityClass.Idle; // как «Режим эффективности» в диспетчере задач
         SetEcoQoS(pid, enabled: true);
-        return original;
     }
 
     public void Unthrottle(int pid, string originalPriority)

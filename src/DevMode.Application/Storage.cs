@@ -56,7 +56,6 @@ public sealed class JsonProfileStore(string directory) : IProfileStore
 
         return Directory.EnumerateFiles(directory, "*.json")
             .Select(Load)
-            .OfType<Profile>()
             .OrderBy(p => p.Id, StringComparer.Ordinal)
             .ToList();
     }
@@ -64,10 +63,18 @@ public sealed class JsonProfileStore(string directory) : IProfileStore
     public Profile? Find(string id) =>
         GetAll().FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
 
-    private static Profile? Load(string path)
+    private static Profile Load(string path)
     {
-        using var stream = File.OpenRead(path);
-        return JsonSerializer.Deserialize(stream, DevModeJsonContext.Default.Profile);
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return JsonSerializer.Deserialize(stream, DevModeJsonContext.Default.Profile)
+                ?? throw new InvalidOperationException($"Профиль «{path}» пустой.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Не удалось прочитать профиль «{path}»: {ex.Message}", ex);
+        }
     }
 }
 
@@ -108,7 +115,13 @@ public sealed class JsonStatsStore(string path, TimeProvider clock) : IStatsStor
         lock (_gate)
         {
             var cutoff = clock.GetUtcNow() - Keep;
-            var all = Load().Where(s => s.StartedAt >= cutoff).Append(stat).ToList();
+            var loaded = Load();
+            if (stat.SessionId != Guid.Empty && loaded.Any(s => s.SessionId == stat.SessionId))
+            {
+                return;
+            }
+
+            var all = loaded.Where(s => s.StartedAt >= cutoff).Append(stat).ToList();
             AtomicFile.Write(path, s => JsonSerializer.Serialize(s, all, DevModeJsonContext.Default.ListSessionStat));
         }
     }
