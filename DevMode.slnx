@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DevMode.Agent/DevMode.Agent.csproj" />
+    <Project Path="src/DevMode.Application/DevMode.Application.csproj" />
+    <Project Path="src/DevMode.Cli/DevMode.Cli.csproj" />
+    <Project Path="src/DevMode.Domain/DevMode.Domain.csproj" />
+    <Project Path="src/DevMode.Infrastructure.Windows/DevMode.Infrastructure.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DevMode.Application.Tests/DevMode.Application.Tests.csproj" />
+  </Folder>
+</Solution>

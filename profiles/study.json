@@ -1,0 +1,11 @@
+{
+  // Режим «Учёба»: браузер и документы нужны, игры и мессенджеры спят.
+  "id": "study",
+  "displayName": "Учёба",
+  "description": "Браузер, Word, PDF. Мессенджеры и игры спят.",
+  "allow": [ "chrome", "msedge", "firefox", "WINWORD", "POWERPNT", "EXCEL", "Acrobat", "SumatraPDF" ],
+  "suspend": [ "Discord", "steam", "steamwebhelper", "EpicGamesLauncher", "Spotify" ],
+  "throttle": [ "Telegram", "OneDrive" ],
+  "defaultAction": "Throttle",
+  "power": { "maxProcessorStatePercent": 99 }
+}

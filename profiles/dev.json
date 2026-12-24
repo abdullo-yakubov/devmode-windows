@@ -1,0 +1,24 @@
+{
+  // Режим «Разработка»: оставляем инструменты, остальное усыпляем.
+  "id": "dev",
+  "displayName": "Разработка",
+  "description": "VS Code, терминал, Node.js, Claude Code, Codex. Остальное спит, Turbo Boost выключен.",
+  "allow": [
+    "Code", "Code - Insiders", "node", "npm", "dotnet", "git", "claude", "codex",
+    "pwsh", "powershell", "cmd", "bash", "WindowsTerminal", "OpenConsole", "conhost",
+    "docker", "com.docker.backend", "vmmem", "vmmemWSL", "wsl", "wslhost",
+    "postgres", "pgAdmin4"
+  ],
+  "suspend": [
+    "Telegram", "Discord", "Spotify", "OneDrive", "Teams", "ms-teams", "Widgets", "WidgetService",
+    "PhoneExperienceHost", "YourPhone", "steam", "steamwebhelper", "EpicGamesLauncher"
+  ],
+  "throttle": [
+    "chrome", "msedge", "firefox", "SearchApp"
+  ],
+  "defaultAction": "Throttle",
+  "minimumMegabytesToSuspend": 50,
+  "power": {
+    "maxProcessorStatePercent": 99
+  }
+}

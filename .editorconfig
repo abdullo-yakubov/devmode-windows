@@ -1,0 +1,21 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+insert_final_newline = true
+
+[*.cs]
+indent_size = 4
+# Конфликт с ключевыми словами VB.NET нас не касается.
+dotnet_diagnostic.CA1716.severity = none
+# Сервисы держим экземплярными ради подмены в тестах.
+dotnet_diagnostic.CA1822.severity = suggestion
+
+[*.{json,csproj,props}]
+indent_size = 2
+
+[tests/**.cs]
+# Имена тестов пишем предложениями через подчёркивание.
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1305.severity = none

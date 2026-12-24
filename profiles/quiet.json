@@ -1,0 +1,11 @@
+{
+  // Режим «Тихий»: только снижение нагрева, ничего не усыпляем.
+  "id": "quiet",
+  "displayName": "Тихий",
+  "description": "Только режим эффективности для фона и выключенный Turbo Boost.",
+  "allow": [],
+  "suspend": [],
+  "throttle": [],
+  "defaultAction": "Throttle",
+  "power": { "maxProcessorStatePercent": 90 }
+}
