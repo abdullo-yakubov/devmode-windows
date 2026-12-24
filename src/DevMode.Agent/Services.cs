@@ -73,17 +73,20 @@ public sealed partial class PipeServerService(AgentRequestHandler handler, ILogg
 
 /// <summary>
 /// Главный цикл агента раз в 5 секунд:
+///   0. режим от батареи: отключил зарядку — фон урезается, подключил — всё вернулось;
 ///   1. запоминает, какая программа в фокусе (память умного алгоритма);
 ///   2. авто-режим: VS Code открыт — включить профиль, закрыт 2 минуты — выключить;
 ///   3. сторож памяти в духе earlyoom: предупреждает, ничего не убивает;
 ///   4. перегрев (если ноутбук отдаёт температуру);
-///   5. напоминание о перерыве.
+///   5. напоминание о перерыве;
+///   6. раз в 10 минут — замер памяти для графика за неделю.
 /// Каждое уведомление можно выключить в настройках.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed partial class MonitorService(
     DevModeHost host,
     AutoModeDecider autoMode,
+    BatteryModeDecider battery,
     AgentEvents events,
     TimeProvider clock,
     ILogger<MonitorService> logger) : BackgroundService
@@ -94,6 +97,9 @@ public sealed partial class MonitorService(
     private bool _hotWarned;
     private string? _lastSettingsError;
     private string? _lastAutoStopError;
+    private bool _batteryProfileMissingWarned;
+    private DateTimeOffset _lastMemorySample = DateTimeOffset.MinValue;
+    private static readonly TimeSpan MemorySampleEvery = TimeSpan.FromMinutes(10);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -140,8 +146,14 @@ public sealed partial class MonitorService(
             RunAutoMode(settings, active);
         }
 
+        if (settings.BatteryModeEnabled)
+        {
+            RunBatteryMode(settings, host.Modes.Active);
+        }
+
         CheckMemory(settings);
         CheckTemperature(settings);
+        RecordMemorySample();
 
         if (settings.NotifyBreak && _break.Tick(DevModeHost.IdleTime(), TimeSpan.FromMinutes(settings.BreakAfterMinutes)))
         {
@@ -165,29 +177,75 @@ public sealed partial class MonitorService(
                 break;
 
             case AutoModeAction.Stop stop:
-                host.Modes.Rollback();
-                if (host.Modes.Active is { } remaining)
+                if (StopAutomatic("Авто-режим", stop.Reason))
                 {
-                    var errorKey = $"{remaining.ProfileId}:{remaining.Entries.Count}";
-                    if (!string.Equals(errorKey, _lastAutoStopError, StringComparison.Ordinal))
+                    LogAutoStopped(stop.Reason);
+                    if (settings.NotifyAutoMode)
                     {
-                        LogAutoStopIncomplete(stop.Reason, remaining.Entries.Count);
-                        events.Publish($"Авто-режим не удалось полностью выключить. Осталось восстановить изменений: {remaining.Entries.Count}.");
-                        _lastAutoStopError = errorKey;
+                        events.Publish($"Авто-режим выключен: {stop.Reason}.");
                     }
-
-                    break;
-                }
-
-                _lastAutoStopError = null;
-                LogAutoStopped(stop.Reason);
-                if (settings.NotifyAutoMode)
-                {
-                    events.Publish($"Авто-режим выключен: {stop.Reason}.");
                 }
 
                 break;
         }
+    }
+
+    private void RunBatteryMode(DevModeSettings settings, Domain.JournalSession? active)
+    {
+        var profile = host.Profiles.Find(settings.BatteryProfile);
+        if (profile is null && !_batteryProfileMissingWarned)
+        {
+            _batteryProfileMissingWarned = true;
+            events.Publish($"Режим от батареи: профиль «{settings.BatteryProfile}» не найден в папке profiles.");
+        }
+
+        var power = host.Power.GetStatus();
+        switch (battery.Next(power, profile, active))
+        {
+            case AutoModeAction.Start start:
+                var result = host.Modes.Apply(start.Profile, Domain.SessionStartReason.Battery);
+                LogBatteryStarted(start.Profile.Id);
+                if (settings.NotifyBattery)
+                {
+                    var charge = power.BatteryPercent is { } percent ? $", заряд {percent}%" : string.Empty;
+                    events.Publish($"Ноутбук от батареи{charge}: включён «{start.Profile.DisplayName}», фон урезан, освобождено ~{result.FreedBytes / 1024 / 1024} МБ.");
+                }
+
+                break;
+
+            case AutoModeAction.Stop stop:
+                if (StopAutomatic("Режим от батареи", stop.Reason))
+                {
+                    LogBatteryStopped(stop.Reason);
+                    if (settings.NotifyBattery)
+                    {
+                        events.Publish($"Режим от батареи выключен: {stop.Reason}. Всё вернулось как было.");
+                    }
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>Откатывает режим, включённый автоматически. False — откат неполный (об этом уже сообщено).</summary>
+    private bool StopAutomatic(string who, string reason)
+    {
+        host.Modes.Rollback();
+        if (host.Modes.Active is { } remaining)
+        {
+            var errorKey = $"{remaining.ProfileId}:{remaining.Entries.Count}";
+            if (!string.Equals(errorKey, _lastAutoStopError, StringComparison.Ordinal))
+            {
+                LogAutoStopIncomplete(reason, remaining.Entries.Count);
+                events.Publish($"{who}: не удалось полностью выключить. Осталось восстановить изменений: {remaining.Entries.Count}.");
+                _lastAutoStopError = errorKey;
+            }
+
+            return false;
+        }
+
+        _lastAutoStopError = null;
+        return true;
     }
 
     private void CheckMemory(DevModeSettings settings)
@@ -212,6 +270,19 @@ public sealed partial class MonitorService(
         {
             _lowMemoryWarned = false; // гистерезис: не спамим одним и тем же
         }
+    }
+
+    /// <summary>Раз в 10 минут — замер для графика памяти за неделю.</summary>
+    private void RecordMemorySample()
+    {
+        var now = clock.GetUtcNow();
+        if (now - _lastMemorySample < MemorySampleEvery)
+        {
+            return;
+        }
+
+        _lastMemorySample = now;
+        host.MemoryHistory.Append(WeeklyMemoryReport.Sample(host.Processes.GetProcesses(), host.Metrics.GetMemoryStatus(), now));
     }
 
     private void CheckTemperature(DevModeSettings settings)
@@ -241,7 +312,13 @@ public sealed partial class MonitorService(
     [LoggerMessage(Level = LogLevel.Information, Message = "Авто-режим: выключен, {Reason}")]
     private partial void LogAutoStopped(string reason);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Авто-режим не удалось выключить ({Reason}), осталось восстановить изменений: {Remaining}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Режим от батареи: включён {Profile}")]
+    private partial void LogBatteryStarted(string profile);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Режим от батареи: выключен, {Reason}")]
+    private partial void LogBatteryStopped(string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Автоматический режим не удалось выключить ({Reason}), осталось восстановить изменений: {Remaining}")]
     private partial void LogAutoStopIncomplete(string reason, int remaining);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Шаг мониторинга не выполнен: {Message}")]
@@ -249,4 +326,77 @@ public sealed partial class MonitorService(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Настройки не загружены: {Message}")]
     private partial void LogSettingsLoadFailed(string message);
+}
+
+/// <summary>
+/// Telegram-бот: отчёт за день в заданное время и команды /status, /report.
+/// Выключен по умолчанию. Токен берётся из переменной окружения или локальных настроек
+/// и никогда не пишется в журнал (ошибки проходят через <see cref="SecretRedactor"/>).
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed partial class TelegramService(DevModeHost host, AgentRequestHandler handler, ILogger<TelegramService> logger) : BackgroundService
+{
+    private static readonly TimeSpan Idle = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LongPoll = TimeSpan.FromSeconds(25);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var bot = new TelegramBot(
+            new TelegramCommandHandler(
+                () => handler.Status("ok", drainEvents: false),
+                () => ReportBuilder.DailyText(host.Stats.Load(), DateOnly.FromDateTime(DateTime.Now), TimeZoneInfo.Local),
+                () => WeeklyMemoryReport.Text(host.Week())),
+            day => ReportBuilder.DailyText(host.Stats.Load(), day, TimeZoneInfo.Local),
+            new FileReportMarkStore(Path.Combine(host.StateDirectory, "telegram-report.txt")));
+
+        string? currentToken = null;
+        ITelegramGateway? gateway = null;
+        var invalidTokenWarned = false;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var settings = host.Settings.Load();
+            var token = settings.ResolveTelegramToken();
+            try
+            {
+                if (!settings.TelegramEnabled || !TelegramTokenFormat.IsValid(token))
+                {
+                    if (settings.TelegramEnabled && !invalidTokenWarned)
+                    {
+                        LogNoToken(); // сам токен не пишем
+                        invalidTokenWarned = true;
+                    }
+
+                    await Task.Delay(Idle, stoppingToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                invalidTokenWarned = false;
+                if (!string.Equals(token, currentToken, StringComparison.Ordinal))
+                {
+                    gateway = new Infrastructure.Telegram.TelegramBotGateway(token!);
+                    currentToken = token;
+                }
+
+                await bot.PollOnceAsync(gateway!, settings.TelegramChatId, settings.ParseReportTime(), DateTime.Now, LongPoll, stoppingToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+            {
+                // Нет интернета, Telegram недоступен или токен отозван: ждём и пробуем снова.
+                LogPollFailed(SecretRedactor.Redact(ex.Message, token));
+                await Task.Delay(Idle, stoppingToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Telegram включён, но токен не задан или записан неверно (devmode settings telegram-token)")]
+    private partial void LogNoToken();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Telegram: {Message}")]
+    private partial void LogPollFailed(string message);
 }

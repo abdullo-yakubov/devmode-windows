@@ -91,11 +91,52 @@ public static class ReportBuilder
         {
             var start = TimeZoneInfo.ConvertTime(s.StartedAt, zone);
             sb.AppendLine(Ru,
-                $"| {start:HH:mm} | {s.ProfileId} | {Hours(s.Duration)} | {s.FreedBytes / 1024d / 1024d:N0} | {s.SuspendedCount} | {(s.AutoStarted ? "авто" : "вручную")} |");
+                $"| {start:HH:mm} | {s.ProfileId}{(s.ProjectName is { } project ? $" · {project}" : string.Empty)} | {Hours(s.Duration)} | {s.FreedBytes / 1024d / 1024d:N0} | {s.SuspendedCount} | {Who(s)} |");
         }
 
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Отчёт за день простым текстом — для Telegram: таблицы Markdown там не показываются.
+    /// </summary>
+    public static string DailyText(IReadOnlyList<SessionStat> stats, DateOnly day, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(stats);
+        ArgumentNullException.ThrowIfNull(zone);
+
+        var today = stats
+            .Where(s => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(s.StartedAt, zone).DateTime) == day)
+            .OrderBy(s => s.StartedAt)
+            .ToList();
+
+        var sb = new StringBuilder();
+        sb.AppendLine(Ru, $"DevMode за {day.ToString("d MMMM", Ru)}");
+        if (today.Count == 0)
+        {
+            sb.Append("Режим сегодня не включался.");
+            return sb.ToString();
+        }
+
+        var totalTime = TimeSpan.FromTicks(today.Sum(s => s.Duration.Ticks));
+        var maxFreed = today.Max(s => s.FreedBytes) / 1024d / 1024d;
+        sb.AppendLine(Ru, $"Сессий: {today.Count}, в режиме {Hours(totalTime)}, освобождалось до {maxFreed:N0} МБ.");
+        foreach (var s in today)
+        {
+            var start = TimeZoneInfo.ConvertTime(s.StartedAt, zone);
+            var project = s.ProjectName is { } name ? $" · {name}" : string.Empty;
+            sb.AppendLine(Ru, $"• {start:HH:mm} {s.ProfileId}{project}, {Hours(s.Duration)}, {s.FreedBytes / 1024d / 1024d:N0} МБ, {Who(s)}");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string Who(SessionStat s) => s.StartReason switch
+    {
+        SessionStartReason.Battery => "от батареи",
+        _ when s.AutoStarted => "авто",
+        _ => "вручную",
+    };
 
     private static void Row(StringBuilder sb, string name, double before, double after, string format) =>
         sb.AppendLine(Ru, $"| {name} | {before.ToString(format, Ru)} | {after.ToString(format, Ru)} | {(after - before).ToString("+0.#;-0.#;0", Ru)} |");

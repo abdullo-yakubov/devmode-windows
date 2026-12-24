@@ -1,0 +1,28 @@
+{
+  // Режим «Батарея»: включается сам, когда ноутбук отключили от зарядки
+  // (если включена настройка `devmode settings battery on`), и выключается, когда зарядку вернули.
+  "id": "battery",
+  "displayName": "Батарея",
+  "description": "Ноутбук от батареи: фон усыпляется смелее, процессор ограничен 70%, чтобы заряд держался дольше.",
+  "allow": [
+    "Code", "Code - Insiders", "node", "dotnet", "git", "claude", "codex",
+    "pwsh", "powershell", "cmd", "bash", "WindowsTerminal", "OpenConsole", "conhost"
+  ],
+  "suspend": [
+    "Telegram", "Discord", "Spotify", "OneDrive", "Teams", "ms-teams", "Widgets", "WidgetService",
+    "PhoneExperienceHost", "YourPhone", "steam", "steamwebhelper", "EpicGamesLauncher"
+  ],
+  "throttle": [
+    "chrome", "msedge", "firefox", "SearchApp", "docker", "com.docker.backend"
+  ],
+  "defaultAction": "Throttle",
+  "minimumMegabytesToSuspend": 40,
+  // Умный алгоритм с порогами ниже, чем в «Разработке»: на батарее усыпляем охотнее.
+  "smart": true,
+  "suspendScore": 0.5,
+  "throttleScore": 0.2,
+  "stopServices": [ "SysMain", "WSearch", "DiagTrack" ],
+  "power": {
+    "maxProcessorStatePercent": 70
+  }
+}

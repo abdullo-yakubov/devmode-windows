@@ -29,6 +29,19 @@ public sealed record JournalEntry(
     string? OriginalValue,
     DateTimeOffset RecordedAt);
 
+/// <summary>Кто включил режим.</summary>
+public enum SessionStartReason
+{
+    /// <summary>Ты сам: командой, из трея или горячей клавишей.</summary>
+    Manual,
+
+    /// <summary>Авто-режим: открылась программа-триггер (VS Code).</summary>
+    AutoMode,
+
+    /// <summary>Режим от батареи: ноутбук отключили от зарядки.</summary>
+    Battery,
+}
+
 /// <summary>Сессия режима: какой профиль включён и что изменено.</summary>
 public sealed class JournalSession
 {
@@ -40,6 +53,20 @@ public sealed class JournalSession
 
     /// <summary>Режим включил авто-режим агента, а не ты: тогда агент может и выключить его сам.</summary>
     public bool AutoStarted { get; init; }
+
+    /// <summary>Причина включения. В старых журналах её нет: тогда это ручной режим или авто-режим по <see cref="AutoStarted"/>.</summary>
+    public SessionStartReason StartReason { get; init; }
+
+    /// <summary>Проект, правила которого добавились к профилю (например, FAIZA), или null.</summary>
+    public string? ProjectName { get; init; }
+
+    /// <summary>Режим включил авто-режим (VS Code), и только он может выключить его сам.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAutoMode => AutoStarted && StartReason != SessionStartReason.Battery;
+
+    /// <summary>Режим включился, потому что ноутбук работает от батареи.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsBattery => StartReason == SessionStartReason.Battery;
 
     /// <summary>Свободная память до включения режима — для отчёта об экономии.</summary>
     public long AvailableBytesBefore { get; set; }
@@ -68,6 +95,10 @@ public sealed record SessionStat(
     bool AutoStarted)
 {
     public Guid SessionId { get; init; }
+
+    public SessionStartReason StartReason { get; init; }
+
+    public string? ProjectName { get; init; }
 
     public TimeSpan Duration => EndedAt - StartedAt;
 }

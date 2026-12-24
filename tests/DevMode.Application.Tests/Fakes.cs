@@ -191,6 +191,16 @@ internal sealed class Rig
 
     public InMemoryHistory History { get; } = new();
 
+    public FakeWindowTitles Windows { get; } = new();
+
+    /// <summary>ModeService с профилями под проект (окна редактора берутся из <see cref="Windows"/>).</summary>
+    public ModeService CreateModesWithProjects(bool enabled = true) =>
+        new(new ModeDependencies(Processes, Controller, Power, Services, Metrics, Journal, Stats, History, Clock) { Windows = Windows })
+        {
+            Settle = TimeSpan.Zero,
+            ProjectProfilesEnabled = () => enabled,
+        };
+
     public ModeService CreateModes() =>
         new(new ModeDependencies(Processes, Controller, Power, Services, Metrics, Journal, Stats, History, Clock))
         {
@@ -199,4 +209,69 @@ internal sealed class Rig
 
     public static ProcessSnapshot Proc(int pid, string name, int parent = 0, int megabytes = 100, int session = 1, bool foreground = false, double cpu = 0) =>
         new(pid, parent, name, megabytes * 1024L * 1024L, session, foreground, cpu);
+}
+
+internal sealed class FakeWindowTitles : IWindowTitles
+{
+    public List<string> Titles { get; } = [];
+
+    public IReadOnlyList<string> GetEditorTitles() => Titles;
+}
+
+internal sealed class FakeStartup(params StartupEntry[] entries) : IStartupManager
+{
+    private readonly List<StartupEntry> _entries = [.. entries];
+
+    public List<string> Log { get; } = [];
+
+    public Action<StartupEntry>? OnSet { get; set; }
+
+    public IReadOnlyList<StartupEntry> List() => _entries.ToList();
+
+    public void SetEnabled(StartupEntry entry, bool enabled)
+    {
+        OnSet?.Invoke(entry);
+        var i = _entries.FindIndex(e => e.Name == entry.Name && e.Location == entry.Location);
+        _entries[i] = _entries[i] with { Enabled = enabled };
+        Log.Add($"{(enabled ? "enable" : "disable")} {entry.Name}");
+    }
+}
+
+internal sealed class InMemoryStartupLog : IStartupChangeLog
+{
+    public List<StartupEntry> Items { get; private set; } = [];
+
+    public IReadOnlyList<StartupEntry> Load() => Items.ToList();
+
+    public void Save(IReadOnlyList<StartupEntry> disabledByDevMode) => Items = [.. disabledByDevMode];
+}
+
+internal sealed class FakeTelegram : ITelegramGateway
+{
+    public Queue<IReadOnlyList<TelegramIncoming>> Incoming { get; } = new();
+
+    public List<(long Chat, string Text)> Sent { get; } = [];
+
+    public List<int> Offsets { get; } = [];
+
+    public Task<IReadOnlyList<TelegramIncoming>> GetUpdatesAsync(int offset, TimeSpan wait, CancellationToken token)
+    {
+        Offsets.Add(offset);
+        return Task.FromResult(Incoming.Count > 0 ? Incoming.Dequeue() : (IReadOnlyList<TelegramIncoming>)[]);
+    }
+
+    public Task SendAsync(long chatId, string text, CancellationToken token)
+    {
+        Sent.Add((chatId, text));
+        return Task.CompletedTask;
+    }
+}
+
+internal sealed class InMemoryReportMarks : IReportMarkStore
+{
+    public DateOnly? Last { get; set; }
+
+    public DateOnly? Load() => Last;
+
+    public void Save(DateOnly day) => Last = day;
 }

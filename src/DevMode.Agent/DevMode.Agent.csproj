@@ -9,6 +9,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\DevMode.Infrastructure.Telegram\DevMode.Infrastructure.Telegram.csproj" />
     <ProjectReference Include="..\DevMode.Infrastructure.Windows\DevMode.Infrastructure.Windows.csproj" />
   </ItemGroup>
 

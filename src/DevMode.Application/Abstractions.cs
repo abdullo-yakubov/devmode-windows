@@ -124,3 +124,27 @@ public interface IUsageHistory
 
     void RecordForeground(string processName, string? activeProfileId, DateTimeOffset at);
 }
+
+/// <summary>Заголовки окон редакторов кода (VS Code, Visual Studio, Rider) — по ним узнаём проект.</summary>
+public interface IWindowTitles
+{
+    IReadOnlyList<string> GetEditorTitles();
+}
+
+/// <summary>Состояние питания ноутбука.</summary>
+public interface IPowerSource
+{
+    PowerStatus GetStatus();
+}
+
+/// <param name="Line">От сети ли работает ноутбук.</param>
+/// <param name="BatteryPercent">Заряд в процентах или null, если Windows его не знает.</param>
+public sealed record PowerStatus(PowerLine Line, int? BatteryPercent);
+
+public enum PowerLine
+{
+    /// <summary>Неизвестно или батареи нет (настольный компьютер): режим от батареи ничего не делает.</summary>
+    Unknown,
+    Charger,
+    Battery,
+}

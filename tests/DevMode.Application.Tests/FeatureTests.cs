@@ -334,7 +334,7 @@ public sealed class StorageTests
         var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "profiles"));
         var profiles = new JsonProfileStore(dir).GetAll();
 
-        Assert.Equal(["build", "dev", "quiet", "study"], profiles.Select(p => p.Id));
+        Assert.Equal(["battery", "build", "dev", "quiet", "study"], profiles.Select(p => p.Id));
         Assert.All(profiles, profile =>
         {
             Assert.NotNull(profile.Allow);
@@ -345,6 +345,9 @@ public sealed class StorageTests
         });
         Assert.True(profiles.Single(p => p.Id == "dev").Smart);
         Assert.Contains("Code", profiles.Single(p => p.Id == "dev").AutoStartOn);
+        Assert.Equal("FAIZA", profiles.Single(p => p.Id == "dev").Projects.Single().Name);
+        Assert.Equal(70, profiles.Single(p => p.Id == "battery").Power?.MaxProcessorStatePercent);
+        Assert.Empty(profiles.Single(p => p.Id == "battery").AutoStartOn); // включается только от батареи
     }
 
     [Fact]

@@ -22,6 +22,8 @@ internal sealed partial class TrayContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = (int)PollInterval.TotalMilliseconds };
     private readonly SettingsStore _settings;
     private readonly JsonStatsStore _stats;
+    private readonly JsonMemoryHistoryStore _memoryHistory;
+    private readonly string _reports;
     private readonly HotkeyWindow _hotkey;
     private AgentResponse? _last;
     private Icon? _currentIcon;
@@ -31,6 +33,8 @@ internal sealed partial class TrayContext : ApplicationContext
         var state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DevMode");
         _settings = new SettingsStore(Path.Combine(state, "settings.json"));
         _stats = new JsonStatsStore(Path.Combine(state, "stats.json"), TimeProvider.System);
+        _memoryHistory = new JsonMemoryHistoryStore(Path.Combine(state, "memory-history.json"), TimeProvider.System);
+        _reports = Path.Combine(state, "reports");
 
         _icon = new NotifyIcon { Visible = true, Text = "DevMode", ContextMenuStrip = _menu };
         _icon.DoubleClick += async (_, _) => await ToggleHotkeyProfileAsync().ConfigureAwait(true);
@@ -105,11 +109,20 @@ internal sealed partial class TrayContext : ApplicationContext
         reminders.DropDownItems.Add(Toggle("О перегреве", settings.NotifyOverheat, s => s.NotifyOverheat = !s.NotifyOverheat, settingsError is null));
         reminders.DropDownItems.Add(Toggle($"О перерыве (каждые {settings.BreakAfterMinutes} мин)", settings.NotifyBreak, s => s.NotifyBreak = !s.NotifyBreak, settingsError is null));
         reminders.DropDownItems.Add(Toggle("Об авто-режиме", settings.NotifyAutoMode, s => s.NotifyAutoMode = !s.NotifyAutoMode, settingsError is null));
+        reminders.DropDownItems.Add(Toggle("О режиме от батареи", settings.NotifyBattery, s => s.NotifyBattery = !s.NotifyBattery, settingsError is null));
         _menu.Items.Add(reminders);
         _menu.Items.Add(Toggle("Авто-режим (открыл VS Code — включился)", settings.AutoModeEnabled,
             s => s.AutoModeEnabled = !s.AutoModeEnabled, settingsError is null));
+        _menu.Items.Add(Toggle("Режим от батареи (отключил зарядку — фон урезан)", settings.BatteryModeEnabled,
+            s => s.BatteryModeEnabled = !s.BatteryModeEnabled, settingsError is null));
+        _menu.Items.Add(Toggle("Профили под проект (FAIZA → база и Docker)", settings.ProjectProfilesEnabled,
+            s => s.ProjectProfilesEnabled = !s.ProjectProfilesEnabled, settingsError is null));
+        var telegramReady = TelegramTokenFormat.IsValid(settings.ResolveTelegramToken()) && settings.TelegramChatId is not null;
+        _menu.Items.Add(Toggle(telegramReady ? "Telegram-бот: отчёт за день" : "Telegram-бот (сначала токен, см. README)", settings.TelegramEnabled,
+            s => s.TelegramEnabled = !s.TelegramEnabled, settingsError is null && (telegramReady || settings.TelegramEnabled)));
         _menu.Items.Add($"Горячая клавиша: {settings.Hotkey}").Enabled = false;
         _menu.Items.Add("Отчёт за сегодня", null, (_, _) => ShowReport());
+        _menu.Items.Add("График памяти за неделю", null, (_, _) => ShowWeek());
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Выход", null, (_, _) => ExitThread());
     }
@@ -154,6 +167,16 @@ internal sealed partial class TrayContext : ApplicationContext
         var report = ReportBuilder.Daily(_stats.Load(), DateOnly.FromDateTime(DateTime.Now), TimeZoneInfo.Local);
         MessageBox.Show(report.Replace("# ", string.Empty, StringComparison.Ordinal).Replace("| ", " ", StringComparison.Ordinal),
             "DevMode: отчёт за сегодня", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    /// <summary>Сохраняет график за неделю в SVG и открывает его в браузере по умолчанию.</summary>
+    private void ShowWeek()
+    {
+        var week = WeeklyMemoryReport.Build(_memoryHistory.Load(), DateOnly.FromDateTime(DateTime.Now), TimeZoneInfo.Local);
+        Directory.CreateDirectory(_reports);
+        var path = Path.Combine(_reports, $"memory-week-{DateTime.Now:yyyy-MM-dd}.svg");
+        File.WriteAllText(path, WeeklyMemoryReport.Svg(week));
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
     }
 
     private static void StartAgent()
