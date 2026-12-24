@@ -26,6 +26,12 @@ public interface IProcessController
     void Throttle(int pid);
 
     void Unthrottle(int pid, string originalPriority);
+
+    /// <summary>
+    /// Сжимает рабочий набор: Windows выносит редко нужные страницы процесса из оперативной памяти.
+    /// Процесс продолжает работать, нужные страницы вернутся сами. False — нет доступа.
+    /// </summary>
+    bool Trim(int pid);
 }
 
 /// <summary>Схемы электропитания.</summary>

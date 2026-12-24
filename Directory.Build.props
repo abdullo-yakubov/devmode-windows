@@ -8,6 +8,6 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <Authors>Abdullo Yakubov</Authors>
     <Product>DevMode</Product>
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
   </PropertyGroup>
 </Project>

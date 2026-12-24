@@ -34,7 +34,7 @@ public sealed class DevModeHost : IDisposable
 
         Modes = new ModeService(new ModeDependencies(
             Processes,
-            new WindowsProcessController(),
+            Controller,
             new WindowsPowerManager(StateDirectory),
             new WindowsServiceManager(),
             Metrics,
@@ -57,6 +57,11 @@ public sealed class DevModeHost : IDisposable
     public string ReportsDirectory => Path.Combine(StateDirectory, "reports");
 
     public IProcessSource Processes { get; }
+
+    public IProcessController Controller { get; } = new WindowsProcessController();
+
+    /// <summary>«Освободить память сейчас».</summary>
+    public MemoryTrimmer Trimmer => new(Processes, Controller, Metrics);
 
     public ISystemMetrics Metrics { get; }
 

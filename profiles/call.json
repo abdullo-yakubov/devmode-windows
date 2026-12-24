@@ -1,0 +1,33 @@
+{
+  // Режим «Созвон»: собеседование или звонок. Всё отдаётся видео, звуку и редактору
+  // для live coding, остальное засыпает, чтобы картинка и голос не лагали.
+  "id": "call",
+  "displayName": "Созвон",
+  "description": "Zoom, Teams, Meet в браузере, Telegram, камера и звук работают на полную, VS Code для live coding. Остальное спит.",
+  "allow": [
+    "Zoom", "CptHost", "ZoomWebviewHost", "Teams", "ms-teams", "msedgewebview2", "Skype",
+    "Telegram", "Discord", "WhatsApp",
+    "chrome", "msedge", "firefox", "browser",
+    "Code", "node", "dotnet", "git", "pwsh", "powershell", "cmd", "WindowsTerminal", "OpenConsole", "conhost"
+  ],
+  "suspend": [
+    "OneDrive", "Spotify", "steam", "steamwebhelper", "EpicGamesLauncher", "Widgets", "WidgetService",
+    "PhoneExperienceHost", "YourPhone", "SearchApp"
+  ],
+  "throttle": [
+    "docker", "com.docker.backend", "vmmem", "vmmemWSL"
+  ],
+  "defaultAction": "Throttle",
+  "minimumMegabytesToSuspend": 50,
+  "smart": true,
+  "suspendScore": 0.6,
+  "throttleScore": 0.25,
+  // Открыл Zoom — режим включился (если включён авто-режим и другой режим не активен).
+  "autoStartOn": [ "Zoom" ],
+  // Индексация и предзагрузка грузят диск как раз тогда, когда нужен ровный звук.
+  "stopServices": [ "WSearch", "SysMain", "DiagTrack" ],
+  // Процессор без ограничения: кодированию видео нужна вся скорость.
+  "power": {
+    "maxProcessorStatePercent": 100
+  }
+}

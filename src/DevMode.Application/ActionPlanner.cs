@@ -95,7 +95,7 @@ public sealed class ActionPlanner(ProcessScorer? scorer = null, IUsageHistory? h
         return new(process, profile.DefaultAction, DecisionReason.DefaultForBackground);
     }
 
-    private static HashSet<int> CollectTree(IReadOnlyList<ProcessSnapshot> processes, IEnumerable<int> roots)
+    internal static HashSet<int> CollectTree(IReadOnlyList<ProcessSnapshot> processes, IEnumerable<int> roots)
     {
         var children = processes
             .Where(p => p.ParentPid != 0 && p.ParentPid != p.Pid)

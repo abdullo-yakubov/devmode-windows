@@ -62,6 +62,14 @@ internal sealed class FakeController : IProcessController
     }
 
     public void Unthrottle(int pid, string originalPriority) => Log.Add($"unthrottle {pid} {originalPriority}");
+
+    public HashSet<int> Denied { get; } = [];
+
+    public bool Trim(int pid)
+    {
+        Log.Add($"trim {pid}");
+        return !Denied.Contains(pid);
+    }
 }
 
 internal sealed class FakePower : IPowerManager
