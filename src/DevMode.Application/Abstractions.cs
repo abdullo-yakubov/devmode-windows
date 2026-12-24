@@ -20,8 +20,10 @@ public interface IProcessController
 
     void Resume(int pid);
 
-    /// <summary>Включает режим эффективности. Возвращает прежний класс приоритета.</summary>
-    string Throttle(int pid);
+    string GetPriority(int pid);
+
+    /// <summary>Включает режим эффективности и EcoQoS.</summary>
+    void Throttle(int pid);
 
     void Unthrottle(int pid, string originalPriority);
 }

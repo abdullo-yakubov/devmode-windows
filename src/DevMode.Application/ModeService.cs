@@ -69,6 +69,7 @@ public sealed class ModeService
             var before = _d.Metrics.GetMemoryStatus().AvailableBytes;
             var session = new JournalSession
             {
+                SessionId = Guid.NewGuid(),
                 ProfileId = profile.Id,
                 StartedAt = _d.Clock.GetUtcNow(),
                 AutoStarted = autoStarted,
@@ -108,10 +109,23 @@ public sealed class ModeService
             var restored = 0;
             for (var i = session.Entries.Count - 1; i >= 0; i--)
             {
-                if (TryRestore(session.Entries[i]))
+                var result = TryRestore(session.Entries[i]);
+                if (result == RestoreResult.Retry)
+                {
+                    continue;
+                }
+
+                session.Entries.RemoveAt(i);
+                _d.Journal.Save(session);
+                if (result == RestoreResult.Restored)
                 {
                     restored++;
                 }
+            }
+
+            if (session.Entries.Count > 0)
+            {
+                return restored;
             }
 
             _d.Stats.Append(new SessionStat(
@@ -120,7 +134,10 @@ public sealed class ModeService
                 _d.Clock.GetUtcNow(),
                 Math.Max(0, session.AvailableBytesAfter - session.AvailableBytesBefore),
                 session.SuspendedCount,
-                session.AutoStarted));
+                session.AutoStarted)
+            {
+                SessionId = session.SessionId,
+            });
             _d.Journal.Clear();
             return restored;
         }
@@ -143,7 +160,6 @@ public sealed class ModeService
         }
         catch (Exception ex) when (IsExpected(ex))
         {
-            RemoveLast(session);
             errors.Add($"Питание: {ex.Message}");
         }
     }
@@ -183,7 +199,6 @@ public sealed class ModeService
             }
             catch (Exception ex) when (IsExpected(ex))
             {
-                RemoveLast(session);
                 errors.Add($"Служба {name}: {ex.Message}");
             }
         }
@@ -203,28 +218,33 @@ public sealed class ModeService
             }
 
             var pid = action.Process.Pid.ToString(CultureInfo.InvariantCulture);
+            var journaled = false;
             try
             {
                 if (action.Kind == ProcessActionKind.Suspend)
                 {
                     Add(session, new JournalEntry(ChangeKind.ProcessSuspended, pid, action.Process.Name, startTime, null, _d.Clock.GetUtcNow()));
+                    journaled = true;
                     _d.Controller.Suspend(action.Process.Pid);
                     suspended++;
                 }
                 else
                 {
-                    // Исходный приоритет узнаём только при изменении: пишем запись, потом дополняем её.
-                    var entry = Add(session, new JournalEntry(ChangeKind.ProcessThrottled, pid, action.Process.Name, startTime, "Normal", _d.Clock.GetUtcNow()));
-                    var original = _d.Controller.Throttle(action.Process.Pid);
-                    session.Entries[^1] = entry with { OriginalValue = original };
-                    _d.Journal.Save(session);
+                    var original = _d.Controller.GetPriority(action.Process.Pid);
+                    Add(session, new JournalEntry(ChangeKind.ProcessThrottled, pid, action.Process.Name, startTime, original, _d.Clock.GetUtcNow()));
+                    journaled = true;
+                    _d.Controller.Throttle(action.Process.Pid);
                     throttled++;
                 }
             }
             catch (Exception ex) when (IsExpected(ex))
             {
-                // Нет доступа (защищённый процесс) или процесс завершился — пропускаем.
-                RemoveLast(session);
+                // Suspend reverts its own partial work; throttle may have changed priority before failing.
+                if (journaled && action.Kind == ProcessActionKind.Suspend)
+                {
+                    RemoveLast(session);
+                }
+
                 errors.Add($"{action.Process.Name} ({pid}): {ex.Message}");
             }
         }
@@ -232,7 +252,7 @@ public sealed class ModeService
         return (suspended, throttled);
     }
 
-    private bool TryRestore(JournalEntry entry)
+    private RestoreResult TryRestore(JournalEntry entry)
     {
         try
         {
@@ -240,28 +260,56 @@ public sealed class ModeService
             {
                 case ChangeKind.PowerSchemeChanged when Guid.TryParse(entry.OriginalValue, out var scheme):
                     _d.Power.SetActiveScheme(scheme);
-                    return true;
+                    return RestoreResult.Restored;
 
                 case ChangeKind.ServiceStopped:
+                    var serviceState = _d.Services.GetState(entry.Target);
+                    if (serviceState == ServiceRunState.Running)
+                    {
+                        return RestoreResult.Restored;
+                    }
+
+                    if (serviceState == ServiceRunState.NotFound)
+                    {
+                        return RestoreResult.Obsolete;
+                    }
+
                     _d.Services.Start(entry.Target, ServiceTimeout);
-                    return true;
+                    return RestoreResult.Restored;
 
-                case ChangeKind.ProcessSuspended when IsSameProcess(entry, out var pid):
-                    _d.Controller.Resume(pid);
-                    return true;
+                case ChangeKind.ProcessSuspended:
+                    if (!IsSameProcess(entry, out var pidToResume))
+                    {
+                        return RestoreResult.Obsolete;
+                    }
 
-                case ChangeKind.ProcessThrottled when IsSameProcess(entry, out var pid):
-                    _d.Controller.Unthrottle(pid, entry.OriginalValue ?? "Normal");
-                    return true;
+                    _d.Controller.Resume(pidToResume);
+                    return RestoreResult.Restored;
+
+                case ChangeKind.ProcessThrottled:
+                    if (!IsSameProcess(entry, out var pidToUnthrottle))
+                    {
+                        return RestoreResult.Obsolete;
+                    }
+
+                    _d.Controller.Unthrottle(pidToUnthrottle, entry.OriginalValue ?? "Normal");
+                    return RestoreResult.Restored;
 
                 default:
-                    return false; // процесс уже завершился или PID занят другим процессом
+                    return RestoreResult.Retry;
             }
         }
         catch (Exception ex) when (IsExpected(ex))
         {
-            return false;
+            return RestoreResult.Retry;
         }
+    }
+
+    private enum RestoreResult
+    {
+        Restored,
+        Obsolete,
+        Retry,
     }
 
     /// <summary>PID в Windows переиспользуются, поэтому сверяем ещё и время запуска.</summary>

@@ -93,22 +93,30 @@ internal sealed partial class TrayContext : ApplicationContext
         }
 
         var settings = _settings.Load();
+        var settingsError = _settings.LastLoadError;
+        if (settingsError is not null)
+        {
+            _menu.Items.Add(new ToolStripMenuItem($"Ошибка настроек: {settingsError}") { Enabled = false });
+            _menu.Items.Add(new ToolStripSeparator());
+        }
+
         var reminders = new ToolStripMenuItem("Напоминания");
-        reminders.DropDownItems.Add(Toggle("О нехватке памяти", settings.NotifyLowMemory, s => s.NotifyLowMemory = !s.NotifyLowMemory));
-        reminders.DropDownItems.Add(Toggle("О перегреве", settings.NotifyOverheat, s => s.NotifyOverheat = !s.NotifyOverheat));
-        reminders.DropDownItems.Add(Toggle($"О перерыве (каждые {settings.BreakAfterMinutes} мин)", settings.NotifyBreak, s => s.NotifyBreak = !s.NotifyBreak));
-        reminders.DropDownItems.Add(Toggle("Об авто-режиме", settings.NotifyAutoMode, s => s.NotifyAutoMode = !s.NotifyAutoMode));
+        reminders.DropDownItems.Add(Toggle("О нехватке памяти", settings.NotifyLowMemory, s => s.NotifyLowMemory = !s.NotifyLowMemory, settingsError is null));
+        reminders.DropDownItems.Add(Toggle("О перегреве", settings.NotifyOverheat, s => s.NotifyOverheat = !s.NotifyOverheat, settingsError is null));
+        reminders.DropDownItems.Add(Toggle($"О перерыве (каждые {settings.BreakAfterMinutes} мин)", settings.NotifyBreak, s => s.NotifyBreak = !s.NotifyBreak, settingsError is null));
+        reminders.DropDownItems.Add(Toggle("Об авто-режиме", settings.NotifyAutoMode, s => s.NotifyAutoMode = !s.NotifyAutoMode, settingsError is null));
         _menu.Items.Add(reminders);
-        _menu.Items.Add(Toggle("Авто-режим (открыл VS Code — включился)", settings.AutoModeEnabled, s => s.AutoModeEnabled = !s.AutoModeEnabled));
+        _menu.Items.Add(Toggle("Авто-режим (открыл VS Code — включился)", settings.AutoModeEnabled,
+            s => s.AutoModeEnabled = !s.AutoModeEnabled, settingsError is null));
         _menu.Items.Add($"Горячая клавиша: {settings.Hotkey}").Enabled = false;
         _menu.Items.Add("Отчёт за сегодня", null, (_, _) => ShowReport());
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Выход", null, (_, _) => ExitThread());
     }
 
-    private ToolStripMenuItem Toggle(string text, bool value, Action<DevModeSettings> flip)
+    private ToolStripMenuItem Toggle(string text, bool value, Action<DevModeSettings> flip, bool enabled = true)
     {
-        var item = new ToolStripMenuItem(text) { Checked = value };
+        var item = new ToolStripMenuItem(text) { Checked = value, Enabled = enabled };
         item.Click += (_, _) =>
         {
             var s = _settings.Load();

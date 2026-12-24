@@ -43,6 +43,8 @@ internal sealed class FakeController : IProcessController
 
     public Action<int>? OnSuspend { get; set; }
 
+    public Action<int>? OnThrottle { get; set; }
+
     public void Suspend(int pid)
     {
         OnSuspend?.Invoke(pid);
@@ -51,10 +53,12 @@ internal sealed class FakeController : IProcessController
 
     public void Resume(int pid) => Log.Add($"resume {pid}");
 
-    public string Throttle(int pid)
+    public string GetPriority(int pid) => "BelowNormal";
+
+    public void Throttle(int pid)
     {
         Log.Add($"throttle {pid}");
-        return "BelowNormal";
+        OnThrottle?.Invoke(pid);
     }
 
     public void Unthrottle(int pid, string originalPriority) => Log.Add($"unthrottle {pid} {originalPriority}");
@@ -85,6 +89,8 @@ internal sealed class FakeServices : IServiceManager
 
     public List<string> Log { get; } = [];
 
+    public Action<string>? OnStart { get; set; }
+
     public ServiceRunState GetState(string serviceName) => States.GetValueOrDefault(serviceName, ServiceRunState.NotFound);
 
     public void Stop(string serviceName, TimeSpan timeout)
@@ -97,6 +103,7 @@ internal sealed class FakeServices : IServiceManager
     {
         Log.Add($"start {serviceName}");
         States[serviceName] = ServiceRunState.Running;
+        OnStart?.Invoke(serviceName);
     }
 }
 
@@ -126,7 +133,13 @@ internal sealed class InMemoryStats : IStatsStore
 {
     public List<SessionStat> Items { get; } = [];
 
-    public void Append(SessionStat stat) => Items.Add(stat);
+    public void Append(SessionStat stat)
+    {
+        if (stat.SessionId == Guid.Empty || Items.All(existing => existing.SessionId != stat.SessionId))
+        {
+            Items.Add(stat);
+        }
+    }
 
     public IReadOnlyList<SessionStat> Load() => Items;
 }

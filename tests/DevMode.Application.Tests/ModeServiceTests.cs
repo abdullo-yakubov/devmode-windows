@@ -117,4 +117,61 @@ public sealed class ModeServiceTests
         Assert.True(stat.AutoStarted);
         Assert.Equal(1, stat.SuspendedCount);
     }
+
+    [Fact]
+    public void Rollback_keeps_failed_restorations_for_a_later_retry()
+    {
+        _rig.Services.States["SysMain"] = ServiceRunState.Running;
+        var profile = new Profile { Id = "s", DisplayName = "С", StopServices = ["SysMain"] };
+        var modes = _rig.CreateModes();
+        modes.Apply(profile);
+        _rig.Services.OnStart = _ => throw new InvalidOperationException("temporary failure");
+
+        Assert.Equal(0, modes.Rollback());
+        Assert.Contains(_rig.Journal.Load()!.Entries, entry => entry.Kind == ChangeKind.ServiceStopped);
+        Assert.Empty(_rig.Stats.Items);
+
+        _rig.Services.OnStart = null;
+        Assert.Equal(1, modes.Rollback());
+        Assert.Null(_rig.Journal.Load());
+        Assert.Single(_rig.Stats.Items);
+    }
+
+    [Fact]
+    public void Rollback_removes_entries_already_restored_before_a_later_failure()
+    {
+        _rig.Services.States["SysMain"] = ServiceRunState.Running;
+        _rig.Processes.Add(Proc(2, "Telegram", megabytes: 300), Now);
+        var profile = new Profile
+        {
+            Id = "s",
+            DisplayName = "С",
+            Suspend = ["Telegram"],
+            StopServices = ["SysMain"],
+        };
+        var modes = _rig.CreateModes();
+        modes.Apply(profile);
+        _rig.Services.OnStart = _ => throw new InvalidOperationException("temporary failure");
+
+        Assert.Equal(1, modes.Rollback());
+        Assert.DoesNotContain(_rig.Journal.Load()!.Entries, entry => entry.Kind == ChangeKind.ProcessSuspended);
+        Assert.Contains(_rig.Journal.Load()!.Entries, entry => entry.Kind == ChangeKind.ServiceStopped);
+        Assert.Empty(_rig.Stats.Items);
+    }
+
+    [Fact]
+    public void Throttle_failure_keeps_the_original_priority_for_rollback()
+    {
+        _rig.Processes.Add(Proc(3, "Updater", megabytes: 100), Now);
+        _rig.Controller.OnThrottle = _ => throw new InvalidOperationException("partial update");
+        var profile = new Profile { Id = "s", DisplayName = "С", DefaultAction = ProcessActionKind.Throttle };
+        var modes = _rig.CreateModes();
+
+        var result = modes.Apply(profile);
+
+        Assert.Equal(1, result.Failed);
+        Assert.Equal("BelowNormal", Assert.Single(_rig.Journal.Load()!.Entries).OriginalValue);
+        Assert.Equal(1, modes.Rollback());
+        Assert.Contains("unthrottle 3 BelowNormal", _rig.Controller.Log);
+    }
 }

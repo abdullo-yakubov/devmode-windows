@@ -24,8 +24,8 @@ public sealed class DevModeSettings
     /// <summary>Через сколько минут непрерывной работы напоминать о перерыве.</summary>
     public int BreakAfterMinutes { get; set; } = 120;
 
-    /// <summary>Авто-режим: включать профиль сам, когда открыт VS Code.</summary>
-    public bool AutoModeEnabled { get; set; } = true;
+    /// <summary>Авто-режим: включать профиль сам, когда открыт VS Code; по умолчанию выключен.</summary>
+    public bool AutoModeEnabled { get; set; }
 
     /// <summary>Горячая клавиша: включить/выключить профиль по умолчанию.</summary>
     public string Hotkey { get; set; } = "Ctrl+Alt+D";
@@ -82,26 +82,46 @@ public sealed partial class SettingsJsonContext : JsonSerializerContext;
 
 public sealed class SettingsStore(string path)
 {
+    public string? LastLoadError { get; private set; }
+
     public DevModeSettings Load()
     {
         if (!File.Exists(path))
         {
+            LastLoadError = null;
             return new DevModeSettings();
         }
 
         try
         {
             using var stream = File.OpenRead(path);
-            return JsonSerializer.Deserialize(stream, SettingsJsonContext.Default.DevModeSettings) ?? new DevModeSettings();
+            var settings = JsonSerializer.Deserialize(stream, SettingsJsonContext.Default.DevModeSettings);
+            if (settings is null)
+            {
+                LastLoadError = $"Файл настроек «{path}» пустой или содержит null. Авто-режим выключен.";
+                return new DevModeSettings();
+            }
+
+            LastLoadError = null;
+            return settings;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return new DevModeSettings(); // битый файл не должен ломать агент
+            LastLoadError = $"Не удалось прочитать настройки «{path}»: {ex.Message}. Авто-режим выключен.";
+            return new DevModeSettings();
         }
     }
 
-    public void Save(DevModeSettings settings) =>
+    public void Save(DevModeSettings settings)
+    {
+        if (LastLoadError is not null)
+        {
+            throw new InvalidOperationException($"{LastLoadError} Исправьте файл перед сохранением, чтобы не потерять настройки.");
+        }
+
         AtomicFile.Write(path, s => JsonSerializer.Serialize(s, settings, SettingsJsonContext.Default.DevModeSettings));
+        LastLoadError = null;
+    }
 }
 
 /// <summary>Горячая клавиша в виде «Ctrl+Alt+D».</summary>
