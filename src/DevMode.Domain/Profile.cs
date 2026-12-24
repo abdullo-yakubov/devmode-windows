@@ -30,6 +30,30 @@ public sealed class Profile
     /// </summary>
     public int MinimumMegabytesToSuspend { get; init; } = 50;
 
+    /// <summary>
+    /// Умный режим: программы, не упомянутые в профиле, оценивает алгоритм
+    /// (память, процессор, давность использования, твои привычки) вместо <see cref="DefaultAction"/>.
+    /// </summary>
+    public bool Smart { get; init; }
+
+    /// <summary>Оценка от этого значения и выше — усыпить.</summary>
+    public double SuspendScore { get; init; } = 0.6;
+
+    /// <summary>Оценка от этого значения и выше — ограничить.</summary>
+    public double ThrottleScore { get; init; } = 0.25;
+
+    /// <summary>
+    /// Службы, которые останавливаются на время режима (нужны права администратора).
+    /// Защищённые службы из <see cref="ProtectedServices"/> пропускаются всегда.
+    /// </summary>
+    public IReadOnlyList<string> StopServices { get; init; } = [];
+
+    /// <summary>
+    /// Авто-режим: если запущена любая из этих программ, агент включает профиль сам,
+    /// а когда все они закрыты дольше 2 минут — выключает. Пример: ["Code"].
+    /// </summary>
+    public IReadOnlyList<string> AutoStartOn { get; init; } = [];
+
     public PowerSettings? Power { get; init; }
 }
 

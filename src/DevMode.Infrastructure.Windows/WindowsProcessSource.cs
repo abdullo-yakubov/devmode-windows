@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using DevMode.Application;
 using DevMode.Domain;
@@ -10,10 +9,13 @@ namespace DevMode.Infrastructure.Windows;
 [SupportedOSPlatform("windows")]
 public sealed class WindowsProcessSource : IProcessSource
 {
-    public IReadOnlyList<ProcessSnapshot> GetProcesses()
+    private static readonly TimeSpan CpuWindow = TimeSpan.FromMilliseconds(500);
+
+    public IReadOnlyList<ProcessSnapshot> GetProcesses(bool measureCpu = false)
     {
         var parents = ReadParentPids();
         var foregroundPid = GetForegroundPid();
+        var cpu = measureCpu ? MeasureCpu() : new Dictionary<int, double>();
         var result = new List<ProcessSnapshot>();
 
         foreach (var process in Process.GetProcesses())
@@ -28,7 +30,8 @@ public sealed class WindowsProcessSource : IProcessSource
                         process.ProcessName,
                         process.PrivateMemorySize64,
                         process.SessionId,
-                        process.Id == foregroundPid));
+                        process.Id == foregroundPid,
+                        cpu.GetValueOrDefault(process.Id)));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -51,6 +54,46 @@ public sealed class WindowsProcessSource : IProcessSource
         {
             return null;
         }
+    }
+
+    /// <summary>Загрузка CPU каждым процессом: разница процессорного времени за 0,5 с.</summary>
+    private static Dictionary<int, double> MeasureCpu()
+    {
+        var first = ReadCpuTimes();
+        Thread.Sleep(CpuWindow);
+        var second = ReadCpuTimes();
+        var cores = Environment.ProcessorCount;
+        var result = new Dictionary<int, double>();
+        foreach (var (pid, time) in second)
+        {
+            if (first.TryGetValue(pid, out var before))
+            {
+                result[pid] = Math.Clamp(100 * (time - before).TotalMilliseconds / CpuWindow.TotalMilliseconds / cores, 0, 100);
+            }
+        }
+
+        return result;
+    }
+
+    private static Dictionary<int, TimeSpan> ReadCpuTimes()
+    {
+        var times = new Dictionary<int, TimeSpan>();
+        foreach (var process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                try
+                {
+                    times[process.Id] = process.TotalProcessorTime;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    // нет доступа к системному процессу — пропускаем
+                }
+            }
+        }
+
+        return times;
     }
 
     private static unsafe Dictionary<int, int> ReadParentPids()
@@ -94,20 +137,5 @@ public sealed class WindowsProcessSource : IProcessSource
 
         _ = NativeMethods.GetWindowThreadProcessId(window, out var pid);
         return (int)pid;
-    }
-}
-
-[SupportedOSPlatform("windows")]
-public sealed class WindowsSystemMetrics : ISystemMetrics
-{
-    public MemoryStatus GetMemoryStatus()
-    {
-        var status = new NativeMethods.MemoryStatusEx { Length = (uint)Marshal.SizeOf<NativeMethods.MemoryStatusEx>() };
-        if (!NativeMethods.GlobalMemoryStatusEx(ref status))
-        {
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
-        }
-
-        return new MemoryStatus((long)status.TotalPhys, (long)status.AvailPhys);
     }
 }

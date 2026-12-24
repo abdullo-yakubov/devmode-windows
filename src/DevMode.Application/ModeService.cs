@@ -1,103 +1,129 @@
+using System.ComponentModel;
+using System.Globalization;
 using DevMode.Domain;
 
 namespace DevMode.Application;
 
 /// <summary>Результат включения режима.</summary>
-public sealed record ApplyResult(int Suspended, int Throttled, int Failed, IReadOnlyList<string> Errors);
+public sealed record ApplyResult(
+    int Suspended,
+    int Throttled,
+    int ServicesStopped,
+    int Failed,
+    long AvailableBytesBefore,
+    long AvailableBytesAfter,
+    IReadOnlyList<string> Errors)
+{
+    public long FreedBytes => Math.Max(0, AvailableBytesAfter - AvailableBytesBefore);
+}
+
+/// <summary>Зависимости ModeService одним объектом, чтобы конструктор не разрастался.</summary>
+public sealed record ModeDependencies(
+    IProcessSource Processes,
+    IProcessController Controller,
+    IPowerManager Power,
+    IServiceManager Services,
+    ISystemMetrics Metrics,
+    IJournalStore Journal,
+    IStatsStore Stats,
+    IUsageHistory History,
+    TimeProvider Clock);
 
 /// <summary>
-/// Включает и выключает режимы. Правило: сначала запись в журнал, потом действие.
+/// Включает и выключает режимы. Главное правило: сначала запись в журнал, потом действие.
 /// </summary>
-public sealed class ModeService(
-    IProcessSource processSource,
-    IProcessController processController,
-    IPowerManager powerManager,
-    IJournalStore journalStore,
-    TimeProvider clock)
+public sealed class ModeService
 {
-    private readonly ActionPlanner _planner = new();
+    private static readonly TimeSpan ServiceTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2);
 
-    public bool IsActive => journalStore.Load() is not null;
+    private readonly ModeDependencies _d;
+    private readonly ActionPlanner _planner;
+    private readonly Lock _gate = new();
 
-    public IReadOnlyList<PlannedProcessAction> Preview(Profile profile) =>
-        _planner.Plan(processSource.GetProcesses(), profile);
+    public ModeService(ModeDependencies dependencies)
+    {
+        _d = dependencies ?? throw new ArgumentNullException(nameof(dependencies));
+        _planner = new ActionPlanner(new ProcessScorer(_d.Clock), _d.History);
+    }
 
-    public ApplyResult Apply(Profile profile)
+    /// <summary>Пауза после изменений, чтобы Windows пересчитала память. В тестах — ноль.</summary>
+    public TimeSpan Settle { get; init; } = SettleDelay;
+
+    public JournalSession? Active => _d.Journal.Load();
+
+    public IReadOnlyList<PlannedProcessAction> Preview(Profile profile, bool measureCpu = true) =>
+        _planner.Plan(_d.Processes.GetProcesses(measureCpu), profile);
+
+    public ApplyResult Apply(Profile profile, bool autoStarted = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        if (journalStore.Load() is { } existing)
+        lock (_gate)
         {
-            throw new InvalidOperationException(
-                $"Режим «{existing.ProfileId}» уже включён. Сначала выполните `devmode off`.");
+            if (_d.Journal.Load() is { } existing)
+            {
+                throw new InvalidOperationException(
+                    $"Режим «{existing.ProfileId}» уже включён. Сначала выполните `devmode off`.");
+            }
+
+            var before = _d.Metrics.GetMemoryStatus().AvailableBytes;
+            var session = new JournalSession
+            {
+                ProfileId = profile.Id,
+                StartedAt = _d.Clock.GetUtcNow(),
+                AutoStarted = autoStarted,
+                AvailableBytesBefore = before,
+            };
+            _d.Journal.Save(session); // пустая сессия = «режим начат», важно для отката после сбоя
+
+            var errors = new List<string>();
+            ApplyPower(profile, session, errors);
+            var services = ApplyServices(profile, session, errors);
+            var (suspended, throttled) = ApplyProcesses(profile, session, errors);
+
+            if (Settle > TimeSpan.Zero)
+            {
+                Thread.Sleep(Settle);
+            }
+
+            session.AvailableBytesAfter = _d.Metrics.GetMemoryStatus().AvailableBytes;
+            session.SuspendedCount = suspended;
+            _d.Journal.Save(session);
+
+            return new ApplyResult(suspended, throttled, services, errors.Count, before, session.AvailableBytesAfter, errors);
         }
-
-        var session = new JournalSession { ProfileId = profile.Id, StartedAt = clock.GetUtcNow() };
-        journalStore.Save(session); // пустая сессия = «режим начат», важно для отката после сбоя
-
-        var errors = new List<string>();
-        int suspended = 0, throttled = 0;
-
-        ApplyPower(profile, session, errors);
-
-        foreach (var action in Preview(profile).Where(a => a.Kind != ProcessActionKind.Keep))
-        {
-            var startTime = processSource.GetStartTime(action.Process.Pid);
-            if (startTime is null)
-            {
-                continue; // процесс уже завершился
-            }
-
-            try
-            {
-                if (action.Kind == ProcessActionKind.Suspend)
-                {
-                    Record(session, ChangeKind.ProcessSuspended, action.Process, startTime, null);
-                    processController.Suspend(action.Process.Pid);
-                    suspended++;
-                }
-                else
-                {
-                    // Исходный приоритет узнаём только при изменении, поэтому пишем
-                    // запись, затем дополняем её значением.
-                    var entry = Record(session, ChangeKind.ProcessThrottled, action.Process, startTime, "Normal");
-                    var original = processController.Throttle(action.Process.Pid);
-                    session.Entries[^1] = entry with { OriginalValue = original };
-                    journalStore.Save(session);
-                    throttled++;
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            {
-                // Нет доступа (защищённый процесс) или процесс завершился — пропускаем.
-                session.Entries.RemoveAt(session.Entries.Count - 1);
-                journalStore.Save(session);
-                errors.Add($"{action.Process.Name} ({action.Process.Pid}): {ex.Message}");
-            }
-        }
-
-        return new ApplyResult(suspended, throttled, errors.Count, errors);
     }
 
     /// <summary>Откатывает всё в обратном порядке, как стек. Безопасно вызывать повторно.</summary>
     public int Rollback()
     {
-        var session = journalStore.Load();
-        if (session is null)
+        lock (_gate)
         {
-            return 0;
-        }
-
-        var restored = 0;
-        for (var i = session.Entries.Count - 1; i >= 0; i--)
-        {
-            if (TryRestore(session.Entries[i]))
+            var session = _d.Journal.Load();
+            if (session is null)
             {
-                restored++;
+                return 0;
             }
-        }
 
-        journalStore.Clear();
-        return restored;
+            var restored = 0;
+            for (var i = session.Entries.Count - 1; i >= 0; i--)
+            {
+                if (TryRestore(session.Entries[i]))
+                {
+                    restored++;
+                }
+            }
+
+            _d.Stats.Append(new SessionStat(
+                session.ProfileId,
+                session.StartedAt,
+                _d.Clock.GetUtcNow(),
+                Math.Max(0, session.AvailableBytesAfter - session.AvailableBytesBefore),
+                session.SuspendedCount,
+                session.AutoStarted));
+            _d.Journal.Clear();
+            return restored;
+        }
     }
 
     private void ApplyPower(Profile profile, JournalSession session, List<string> errors)
@@ -109,18 +135,101 @@ public sealed class ModeService(
 
         try
         {
-            var original = powerManager.GetActiveScheme();
-            var devScheme = powerManager.EnsureDevModeScheme(original, maxState);
-            session.Entries.Add(new JournalEntry(
-                ChangeKind.PowerSchemeChanged, devScheme.ToString(), "Схема питания DevMode", null,
-                original.ToString(), clock.GetUtcNow()));
-            journalStore.Save(session);
-            powerManager.SetActiveScheme(devScheme);
+            var original = _d.Power.GetActiveScheme();
+            var devScheme = _d.Power.EnsureDevModeScheme(original, maxState);
+            Add(session, new JournalEntry(ChangeKind.PowerSchemeChanged, devScheme.ToString(), "Схема питания DevMode",
+                null, original.ToString(), _d.Clock.GetUtcNow()));
+            _d.Power.SetActiveScheme(devScheme);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (IsExpected(ex))
         {
+            RemoveLast(session);
             errors.Add($"Питание: {ex.Message}");
         }
+    }
+
+    private int ApplyServices(Profile profile, JournalSession session, List<string> errors)
+    {
+        if (profile.StopServices.Count == 0)
+        {
+            return 0;
+        }
+
+        if (!_d.Services.IsElevated)
+        {
+            errors.Add("Службы пропущены: нужен запуск от имени администратора.");
+            return 0;
+        }
+
+        var stopped = 0;
+        foreach (var name in profile.StopServices)
+        {
+            if (ProtectedServices.Contains(name))
+            {
+                errors.Add($"Служба {name} защищена и не будет остановлена.");
+                continue;
+            }
+
+            if (_d.Services.GetState(name) != ServiceRunState.Running)
+            {
+                continue;
+            }
+
+            try
+            {
+                Add(session, new JournalEntry(ChangeKind.ServiceStopped, name, name, null, null, _d.Clock.GetUtcNow()));
+                _d.Services.Stop(name, ServiceTimeout);
+                stopped++;
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                RemoveLast(session);
+                errors.Add($"Служба {name}: {ex.Message}");
+            }
+        }
+
+        return stopped;
+    }
+
+    private (int Suspended, int Throttled) ApplyProcesses(Profile profile, JournalSession session, List<string> errors)
+    {
+        int suspended = 0, throttled = 0;
+        foreach (var action in Preview(profile).Where(a => a.Kind != ProcessActionKind.Keep))
+        {
+            var startTime = _d.Processes.GetStartTime(action.Process.Pid);
+            if (startTime is null)
+            {
+                continue; // процесс уже завершился
+            }
+
+            var pid = action.Process.Pid.ToString(CultureInfo.InvariantCulture);
+            try
+            {
+                if (action.Kind == ProcessActionKind.Suspend)
+                {
+                    Add(session, new JournalEntry(ChangeKind.ProcessSuspended, pid, action.Process.Name, startTime, null, _d.Clock.GetUtcNow()));
+                    _d.Controller.Suspend(action.Process.Pid);
+                    suspended++;
+                }
+                else
+                {
+                    // Исходный приоритет узнаём только при изменении: пишем запись, потом дополняем её.
+                    var entry = Add(session, new JournalEntry(ChangeKind.ProcessThrottled, pid, action.Process.Name, startTime, "Normal", _d.Clock.GetUtcNow()));
+                    var original = _d.Controller.Throttle(action.Process.Pid);
+                    session.Entries[^1] = entry with { OriginalValue = original };
+                    _d.Journal.Save(session);
+                    throttled++;
+                }
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                // Нет доступа (защищённый процесс) или процесс завершился — пропускаем.
+                RemoveLast(session);
+                errors.Add($"{action.Process.Name} ({pid}): {ex.Message}");
+            }
+        }
+
+        return (suspended, throttled);
     }
 
     private bool TryRestore(JournalEntry entry)
@@ -130,44 +239,59 @@ public sealed class ModeService(
             switch (entry.Kind)
             {
                 case ChangeKind.PowerSchemeChanged when Guid.TryParse(entry.OriginalValue, out var scheme):
-                    powerManager.SetActiveScheme(scheme);
+                    _d.Power.SetActiveScheme(scheme);
+                    return true;
+
+                case ChangeKind.ServiceStopped:
+                    _d.Services.Start(entry.Target, ServiceTimeout);
                     return true;
 
                 case ChangeKind.ProcessSuspended when IsSameProcess(entry, out var pid):
-                    processController.Resume(pid);
+                    _d.Controller.Resume(pid);
                     return true;
 
                 case ChangeKind.ProcessThrottled when IsSameProcess(entry, out var pid):
-                    processController.Unthrottle(pid, entry.OriginalValue ?? "Normal");
+                    _d.Controller.Unthrottle(pid, entry.OriginalValue ?? "Normal");
                     return true;
 
                 default:
                     return false; // процесс уже завершился или PID занят другим процессом
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (IsExpected(ex))
         {
             return false;
         }
     }
 
+    /// <summary>PID в Windows переиспользуются, поэтому сверяем ещё и время запуска.</summary>
     private bool IsSameProcess(JournalEntry entry, out int pid)
     {
-        if (!int.TryParse(entry.Target, out pid))
+        if (!int.TryParse(entry.Target, NumberStyles.Integer, CultureInfo.InvariantCulture, out pid))
         {
             return false;
         }
 
-        var startTime = processSource.GetStartTime(pid);
+        var startTime = _d.Processes.GetStartTime(pid);
         return startTime is not null && startTime == entry.ProcessStartTime;
     }
 
-    private JournalEntry Record(JournalSession session, ChangeKind kind, ProcessSnapshot process, DateTimeOffset? startTime, string? original)
+    private JournalEntry Add(JournalSession session, JournalEntry entry)
     {
-        var entry = new JournalEntry(kind, process.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            process.Name, startTime, original, clock.GetUtcNow());
         session.Entries.Add(entry);
-        journalStore.Save(session);
+        _d.Journal.Save(session);
         return entry;
     }
+
+    private void RemoveLast(JournalSession session)
+    {
+        if (session.Entries.Count > 0)
+        {
+            session.Entries.RemoveAt(session.Entries.Count - 1);
+            _d.Journal.Save(session);
+        }
+    }
+
+    private static bool IsExpected(Exception ex) =>
+        ex is InvalidOperationException or UnauthorizedAccessException or Win32Exception or ArgumentException or TimeoutException;
 }

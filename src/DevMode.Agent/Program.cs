@@ -1,14 +1,26 @@
 using System.Runtime.Versioning;
 using DevMode.Agent;
+using DevMode.Application;
 using DevMode.Infrastructure.Windows;
 
 [assembly: SupportedOSPlatform("windows")]
 
-// Фоновый агент (аналог демона в Linux): восстанавливает систему после сбоя
-// и сторожит память. В версии 0.2 к нему подключится трей через named pipe.
+// Фоновый агент (аналог демона в Linux): восстанавливает систему после сбоя,
+// следит за памятью, температурой и перерывами, включает авто-режим
+// и отвечает трею и консоли через именованный канал.
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddSingleton(_ => new DevModeHost());
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<AgentEvents>();
+builder.Services.AddSingleton(sp => new AutoModeDecider(sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton(sp =>
+{
+    var host = sp.GetRequiredService<DevModeHost>();
+    return new AgentRequestHandler(host.Modes, host.Profiles, host.Metrics, host.Temperature, host.Stats,
+        sp.GetRequiredService<AutoModeDecider>(), sp.GetRequiredService<AgentEvents>(), sp.GetRequiredService<TimeProvider>());
+});
 builder.Services.AddHostedService<CrashRecoveryService>();
-builder.Services.AddHostedService<MemoryWatchdog>();
+builder.Services.AddHostedService<PipeServerService>();
+builder.Services.AddHostedService<MonitorService>();
 
 await builder.Build().RunAsync();

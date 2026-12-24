@@ -5,7 +5,8 @@ namespace DevMode.Application;
 /// <summary>Источник снимков процессов (в Windows — реальный, в тестах — фейковый).</summary>
 public interface IProcessSource
 {
-    IReadOnlyList<ProcessSnapshot> GetProcesses();
+    /// <summary>Снимок процессов. С <paramref name="measureCpu"/> считает загрузку CPU каждого процесса (занимает ~0,5 с).</summary>
+    IReadOnlyList<ProcessSnapshot> GetProcesses(bool measureCpu = false);
 
     /// <summary>Время запуска процесса или null, если процесс уже завершился.</summary>
     DateTimeOffset? GetStartTime(int pid);
@@ -39,16 +40,59 @@ public interface IPowerManager
     Guid EnsureDevModeScheme(Guid baseScheme, int maxProcessorStatePercent);
 }
 
+/// <summary>Службы Windows. Тип запуска не меняется: только остановка на время режима.</summary>
+public interface IServiceManager
+{
+    /// <summary>Запущен ли DevMode с правами администратора.</summary>
+    bool IsElevated { get; }
+
+    ServiceRunState GetState(string serviceName);
+
+    void Stop(string serviceName, TimeSpan timeout);
+
+    void Start(string serviceName, TimeSpan timeout);
+}
+
+/// <summary>Автозагрузка: тот же механизм StartupApproved, что у диспетчера задач.</summary>
+public interface IStartupManager
+{
+    IReadOnlyList<StartupEntry> List();
+
+    void SetEnabled(StartupEntry entry, bool enabled);
+}
+
+/// <summary>Запуск команды в Job Object с ограничениями (аналог cgroups).</summary>
+public interface IJobRunner
+{
+    int Run(JobLimits limits, string fileName, IReadOnlyList<string> arguments);
+}
+
+/// <param name="CpuPercent">Потолок процессора для всей группы процессов, 1–100.</param>
+/// <param name="MemoryMegabytes">Жёсткий лимит памяти группы (null — без лимита).</param>
+public sealed record JobLimits(int? CpuPercent, int? MemoryMegabytes);
+
 /// <summary>Системные метрики для отчёта «до и после».</summary>
 public interface ISystemMetrics
 {
     MemoryStatus GetMemoryStatus();
+
+    /// <summary>Мгновенный снимок. Загрузка CPU считается между соседними вызовами.</summary>
+    MetricsSample Sample();
 }
 
 public sealed record MemoryStatus(long TotalBytes, long AvailableBytes)
 {
     public double UsedPercent => TotalBytes == 0 ? 0 : 100d * (TotalBytes - AvailableBytes) / TotalBytes;
+
+    public double AvailablePercent => 100 - UsedPercent;
 }
+
+/// <param name="AvailableBytes">Доступная физическая память.</param>
+/// <param name="TotalBytes">Вся физическая память.</param>
+/// <param name="CommitBytes">Выделенная память (commit charge).</param>
+/// <param name="CpuPercent">Загрузка процессора с прошлого снимка, 0–100.</param>
+/// <param name="ProcessCount">Число процессов.</param>
+public sealed record MetricsSample(long AvailableBytes, long TotalBytes, long CommitBytes, double CpuPercent, int ProcessCount);
 
 /// <summary>Хранилище журнала изменений.</summary>
 public interface IJournalStore
@@ -66,4 +110,15 @@ public interface IProfileStore
     IReadOnlyList<Profile> GetAll();
 
     Profile? Find(string id);
+}
+
+/// <summary>
+/// История использования программ: когда окно было в фокусе последний раз и как часто
+/// ты переключаешься на программу в каждом профиле. Это «память» умного алгоритма.
+/// </summary>
+public interface IUsageHistory
+{
+    AppUsage? Get(string processName);
+
+    void RecordForeground(string processName, string? activeProfileId, DateTimeOffset at);
 }

@@ -1,0 +1,21 @@
+{
+  // Режим «Сборка»: на время компиляции отдаём ей всю память и весь процессор.
+  // Turbo Boost включён (100%), лишнее спит жёстче, чем в «Разработке».
+  "id": "build",
+  "displayName": "Сборка",
+  "description": "Всё для компиляции: Turbo Boost включён, браузер и мессенджеры спят. Включай на время dotnet build, npm run build, docker build.",
+  "allow": [
+    "Code", "Code - Insiders", "node", "npm", "dotnet", "MSBuild", "VBCSCompiler", "csc",
+    "git", "claude", "codex", "pwsh", "powershell", "cmd", "bash", "WindowsTerminal", "OpenConsole", "conhost",
+    "docker", "com.docker.backend", "vmmem", "vmmemWSL", "wsl", "wslhost", "esbuild", "tsc", "vite"
+  ],
+  "suspend": [
+    "chrome", "msedge", "firefox", "Telegram", "Discord", "Spotify", "OneDrive", "Teams", "ms-teams",
+    "Widgets", "WidgetService", "PhoneExperienceHost", "steam", "steamwebhelper", "EpicGamesLauncher"
+  ],
+  "throttle": [],
+  "defaultAction": "Suspend",
+  "minimumMegabytesToSuspend": 30,
+  "stopServices": [ "SysMain", "WSearch" ],
+  "power": { "maxProcessorStatePercent": 100 }
+}

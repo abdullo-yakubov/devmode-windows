@@ -1,0 +1,193 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace DevMode.Application;
+
+/// <summary>
+/// Настройки DevMode (файл settings.json в %LOCALAPPDATA%\DevMode).
+/// Каждое напоминание включается и выключается отдельно — в трее или командой `devmode settings`.
+/// </summary>
+public sealed class DevModeSettings
+{
+    /// <summary>Предупреждать, когда свободно меньше 15% памяти.</summary>
+    public bool NotifyLowMemory { get; set; } = true;
+
+    /// <summary>Предупреждать о перегреве (если ноутбук отдаёт температуру).</summary>
+    public bool NotifyOverheat { get; set; } = true;
+
+    /// <summary>Напоминать о перерыве.</summary>
+    public bool NotifyBreak { get; set; } = true;
+
+    /// <summary>Сообщать, когда авто-режим сам включил или выключил профиль.</summary>
+    public bool NotifyAutoMode { get; set; } = true;
+
+    /// <summary>Через сколько минут непрерывной работы напоминать о перерыве.</summary>
+    public int BreakAfterMinutes { get; set; } = 120;
+
+    /// <summary>Авто-режим: включать профиль сам, когда открыт VS Code.</summary>
+    public bool AutoModeEnabled { get; set; } = true;
+
+    /// <summary>Горячая клавиша: включить/выключить профиль по умолчанию.</summary>
+    public string Hotkey { get; set; } = "Ctrl+Alt+D";
+
+    /// <summary>Профиль для горячей клавиши.</summary>
+    public string HotkeyProfile { get; set; } = "dev";
+
+    /// <summary>Меняет одну настройку по имени. Возвращает false, если имя или значение неверные.</summary>
+    public bool TrySet(string name, string value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        switch (name.ToLowerInvariant())
+        {
+            case "lowmemory": return TryBool(value, v => NotifyLowMemory = v);
+            case "overheat": return TryBool(value, v => NotifyOverheat = v);
+            case "break": return TryBool(value, v => NotifyBreak = v);
+            case "automode-notify": return TryBool(value, v => NotifyAutoMode = v);
+            case "automode": return TryBool(value, v => AutoModeEnabled = v);
+            case "break-minutes" when int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var minutes) && minutes is >= 15 and <= 600:
+                BreakAfterMinutes = minutes;
+                return true;
+            case "hotkey" when HotkeyParser.TryParse(value, out _):
+                Hotkey = value;
+                return true;
+            case "hotkey-profile" when value.Length > 0:
+                HotkeyProfile = value;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryBool(string value, Action<bool> set)
+    {
+        bool? parsed = value.ToLowerInvariant() switch
+        {
+            "on" or "true" or "1" or "вкл" or "да" => true,
+            "off" or "false" or "0" or "выкл" or "нет" => false,
+            _ => null,
+        };
+        if (parsed is { } v)
+        {
+            set(v);
+            return true;
+        }
+
+        return false;
+    }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(DevModeSettings))]
+public sealed partial class SettingsJsonContext : JsonSerializerContext;
+
+public sealed class SettingsStore(string path)
+{
+    public DevModeSettings Load()
+    {
+        if (!File.Exists(path))
+        {
+            return new DevModeSettings();
+        }
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return JsonSerializer.Deserialize(stream, SettingsJsonContext.Default.DevModeSettings) ?? new DevModeSettings();
+        }
+        catch (JsonException)
+        {
+            return new DevModeSettings(); // битый файл не должен ломать агент
+        }
+    }
+
+    public void Save(DevModeSettings settings) =>
+        AtomicFile.Write(path, s => JsonSerializer.Serialize(s, settings, SettingsJsonContext.Default.DevModeSettings));
+}
+
+/// <summary>Горячая клавиша в виде «Ctrl+Alt+D».</summary>
+/// <param name="Modifiers">Флаги MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8 (как в RegisterHotKey).</param>
+/// <param name="Key">Код клавиши: буква A–Z, цифра 0–9 или F1–F12 (виртуальный код Windows).</param>
+public sealed record Hotkey(uint Modifiers, uint Key);
+
+public static class HotkeyParser
+{
+    public static bool TryParse(string? text, out Hotkey hotkey)
+    {
+        hotkey = new Hotkey(0, 0);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        uint modifiers = 0;
+        uint key = 0;
+        foreach (var part in text.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            switch (part.ToUpperInvariant())
+            {
+                case "CTRL" or "CONTROL": modifiers |= 2; break;
+                case "ALT": modifiers |= 1; break;
+                case "SHIFT": modifiers |= 4; break;
+                case "WIN": modifiers |= 8; break;
+                case { Length: 1 } single when char.IsAsciiLetterOrDigit(single[0]):
+                    key = char.ToUpperInvariant(single[0]);
+                    break;
+                case { Length: 2 or 3 } f when f[0] == 'F' && int.TryParse(f.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 12:
+                    key = (uint)(0x70 + n - 1);
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        // Без модификатора горячая клавиша перехватит обычный ввод — не разрешаем.
+        if (modifiers == 0 || key == 0)
+        {
+            return false;
+        }
+
+        hotkey = new Hotkey(modifiers, key);
+        return true;
+    }
+}
+
+/// <summary>
+/// Напоминание о перерыве. Считает непрерывную работу: если ты отошёл от ноутбука
+/// больше чем на 5 минут (нет ввода), отсчёт начинается заново.
+/// </summary>
+public sealed class BreakReminder(TimeProvider clock)
+{
+    public static readonly TimeSpan AwayResets = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan RepeatAfter = TimeSpan.FromMinutes(20);
+
+    private DateTimeOffset? _workStarted;
+    private DateTimeOffset? _lastReminded;
+
+    /// <param name="idleFor">Сколько времени не было ввода с клавиатуры и мыши.</param>
+    /// <param name="workLimit">Через сколько непрерывной работы напомнить.</param>
+    /// <returns>true — пора напомнить о перерыве.</returns>
+    public bool Tick(TimeSpan idleFor, TimeSpan workLimit)
+    {
+        var now = clock.GetUtcNow();
+        if (idleFor >= AwayResets)
+        {
+            _workStarted = null; // перерыв уже был
+            _lastReminded = null;
+            return false;
+        }
+
+        _workStarted ??= now - idleFor;
+        if (now - _workStarted < workLimit)
+        {
+            return false;
+        }
+
+        if (_lastReminded is { } last && now - last < RepeatAfter)
+        {
+            return false; // не надоедаем: повтор не чаще раза в 20 минут
+        }
+
+        _lastReminded = now;
+        return true;
+    }
+}

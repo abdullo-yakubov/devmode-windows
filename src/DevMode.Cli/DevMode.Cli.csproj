@@ -4,8 +4,6 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>devmode</AssemblyName>
     <RootNamespace>DevMode.Cli</RootNamespace>
-    <!-- Native AOT: один маленький exe, быстрый старт, мало памяти. Собирается только в Windows. -->
-    <PublishAot>true</PublishAot>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 

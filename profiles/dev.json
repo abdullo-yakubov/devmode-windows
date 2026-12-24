@@ -18,6 +18,15 @@
   ],
   "defaultAction": "Throttle",
   "minimumMegabytesToSuspend": 50,
+  // Умный алгоритм: остальные программы оцениваются по памяти, процессору,
+  // давности использования и твоим привычкам (см. README, раздел «Умный алгоритм»).
+  "smart": true,
+  "suspendScore": 0.6,
+  "throttleScore": 0.25,
+  // Авто-режим: открыл VS Code — режим включился сам.
+  "autoStartOn": [ "Code" ],
+  // Службы останавливаются, только если DevMode запущен от администратора.
+  "stopServices": [ "SysMain", "WSearch", "DiagTrack" ],
   "power": {
     "maxProcessorStatePercent": 99
   }

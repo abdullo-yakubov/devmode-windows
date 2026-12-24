@@ -1,16 +1,12 @@
 using DevMode.Application;
 using DevMode.Domain;
+using static DevMode.Application.Tests.Rig;
 
 namespace DevMode.Application.Tests;
 
 public sealed class ModeServiceTests
 {
-    private static readonly DateTimeOffset Started = new(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
-
-    private readonly FakeProcesses _processes = new();
-    private readonly FakeController _controller = new();
-    private readonly FakePower _power = new();
-    private readonly InMemoryJournal _journal = new();
+    private readonly Rig _rig = new();
 
     private static readonly Profile Dev = new()
     {
@@ -22,128 +18,103 @@ public sealed class ModeServiceTests
         Power = new PowerSettings { MaxProcessorStatePercent = 99 },
     };
 
-    private ModeService CreateService() =>
-        new(_processes, _controller, _power, _journal, TimeProvider.System);
-
     [Fact]
     public void Apply_then_rollback_restores_everything_in_reverse_order()
     {
-        _processes.Add(new ProcessSnapshot(1, 0, "Code", 500_000_000, 1), Started);
-        _processes.Add(new ProcessSnapshot(2, 0, "Telegram", 300_000_000, 1), Started);
-        _processes.Add(new ProcessSnapshot(3, 0, "Updater", 80_000_000, 1), Started);
-        var service = CreateService();
+        _rig.Processes.Add(Proc(1, "Code", megabytes: 500), Now);
+        _rig.Processes.Add(Proc(2, "Telegram", megabytes: 300), Now);
+        _rig.Processes.Add(Proc(3, "Updater", megabytes: 80), Now);
+        var modes = _rig.CreateModes();
 
-        var result = service.Apply(Dev);
+        var result = modes.Apply(Dev);
         Assert.Equal((1, 1), (result.Suspended, result.Throttled));
-        Assert.Equal(_power.DevScheme, _power.Active);
+        Assert.Equal(_rig.Power.DevScheme, _rig.Power.Active);
 
-        var restored = service.Rollback();
+        var restored = modes.Rollback();
 
         Assert.Equal(3, restored);
-        Assert.Equal(["suspend 2", "throttle 3", "unthrottle 3 BelowNormal", "resume 2"], _controller.Log);
-        Assert.Equal(_power.Original, _power.Active);
-        Assert.Null(_journal.Load());
+        Assert.Equal(["suspend 2", "throttle 3", "unthrottle 3 BelowNormal", "resume 2"], _rig.Controller.Log);
+        Assert.Equal(_rig.Power.Original, _rig.Power.Active);
+        Assert.Null(_rig.Journal.Load());
     }
 
     [Fact]
     public void Rollback_skips_process_whose_pid_was_reused()
     {
-        _processes.Add(new ProcessSnapshot(2, 0, "Telegram", 300_000_000, 1), Started);
-        var service = CreateService();
-        service.Apply(Dev);
+        _rig.Processes.Add(Proc(2, "Telegram", megabytes: 300), Now);
+        var modes = _rig.CreateModes();
+        modes.Apply(Dev);
 
         // Telegram закрылся, а его PID достался другому процессу.
-        _processes.Replace(2, Started.AddMinutes(5));
-        service.Rollback();
+        _rig.Processes.Replace(2, Now.AddMinutes(5));
+        modes.Rollback();
 
-        Assert.DoesNotContain("resume 2", _controller.Log);
+        Assert.DoesNotContain("resume 2", _rig.Controller.Log);
     }
 
     [Fact]
     public void Journal_is_written_before_the_change_so_a_crash_can_be_recovered()
     {
-        _processes.Add(new ProcessSnapshot(2, 0, "Telegram", 300_000_000, 1), Started);
-        _controller.OnSuspend = pid =>
-            Assert.Contains(_journal.Load()!.Entries, e => e.Kind == ChangeKind.ProcessSuspended && e.Target == pid.ToString());
+        _rig.Processes.Add(Proc(2, "Telegram", megabytes: 300), Now);
+        _rig.Controller.OnSuspend = pid =>
+            Assert.Contains(_rig.Journal.Load()!.Entries, e => e.Kind == ChangeKind.ProcessSuspended && e.Target == pid.ToString());
 
-        CreateService().Apply(Dev);
+        _rig.CreateModes().Apply(Dev);
     }
 
     [Fact]
     public void Second_apply_is_refused_while_mode_is_active()
     {
-        var service = CreateService();
-        service.Apply(Dev);
+        var modes = _rig.CreateModes();
+        modes.Apply(Dev);
 
-        Assert.Throws<InvalidOperationException>(() => service.Apply(Dev));
+        Assert.Throws<InvalidOperationException>(() => modes.Apply(Dev));
     }
 
-    private sealed class FakeProcesses : IProcessSource
+    [Fact]
+    public void Services_are_stopped_and_restarted_but_protected_ones_are_skipped()
     {
-        private readonly List<ProcessSnapshot> _list = [];
-        private readonly Dictionary<int, DateTimeOffset> _start = [];
+        _rig.Services.States["SysMain"] = ServiceRunState.Running;
+        _rig.Services.States["WinDefend"] = ServiceRunState.Running;
+        var profile = new Profile { Id = "s", DisplayName = "С", StopServices = ["SysMain", "WinDefend", "Missing"] };
+        var modes = _rig.CreateModes();
 
-        public void Add(ProcessSnapshot p, DateTimeOffset start)
-        {
-            _list.Add(p);
-            _start[p.Pid] = start;
-        }
+        var result = modes.Apply(profile);
+        modes.Rollback();
 
-        public void Replace(int pid, DateTimeOffset newStart) => _start[pid] = newStart;
-
-        public IReadOnlyList<ProcessSnapshot> GetProcesses() => _list;
-
-        public DateTimeOffset? GetStartTime(int pid) => _start.TryGetValue(pid, out var t) ? t : null;
+        Assert.Equal(1, result.ServicesStopped);
+        Assert.Equal(["stop SysMain", "start SysMain"], _rig.Services.Log);
+        Assert.Contains(result.Errors, e => e.Contains("WinDefend", StringComparison.Ordinal));
     }
 
-    private sealed class FakeController : IProcessController
+    [Fact]
+    public void Services_are_skipped_without_admin_rights()
     {
-        public List<string> Log { get; } = [];
+        _rig.Services.IsElevated = false;
+        _rig.Services.States["SysMain"] = ServiceRunState.Running;
+        var profile = new Profile { Id = "s", DisplayName = "С", StopServices = ["SysMain"] };
 
-        public Action<int>? OnSuspend { get; set; }
+        var result = _rig.CreateModes().Apply(profile);
 
-        public void Suspend(int pid)
-        {
-            OnSuspend?.Invoke(pid);
-            Log.Add($"suspend {pid}");
-        }
-
-        public void Resume(int pid) => Log.Add($"resume {pid}");
-
-        public string Throttle(int pid)
-        {
-            Log.Add($"throttle {pid}");
-            return "BelowNormal";
-        }
-
-        public void Unthrottle(int pid, string originalPriority) => Log.Add($"unthrottle {pid} {originalPriority}");
+        Assert.Empty(_rig.Services.Log);
+        Assert.Contains(result.Errors, e => e.Contains("администратора", StringComparison.Ordinal));
     }
 
-    private sealed class FakePower : IPowerManager
+    [Fact]
+    public void Rollback_records_session_statistics_for_the_daily_report()
     {
-        public Guid Original { get; } = Guid.NewGuid();
+        var modes = _rig.CreateModes();
+        _rig.Metrics.Available = 1L << 30;
+        _rig.Processes.Add(Proc(2, "Telegram", megabytes: 300), Now);
+        modes.Apply(Dev, autoStarted: true);
+        _rig.Clock.Advance(TimeSpan.FromHours(1));
 
-        public Guid DevScheme { get; } = Guid.NewGuid();
+        modes.Rollback();
 
-        public Guid Active { get; private set; }
-
-        public FakePower() => Active = Original;
-
-        public Guid GetActiveScheme() => Active;
-
-        public void SetActiveScheme(Guid scheme) => Active = scheme;
-
-        public Guid EnsureDevModeScheme(Guid baseScheme, int maxProcessorStatePercent) => DevScheme;
-    }
-
-    private sealed class InMemoryJournal : IJournalStore
-    {
-        private JournalSession? _session;
-
-        public JournalSession? Load() => _session;
-
-        public void Save(JournalSession session) => _session = session;
-
-        public void Clear() => _session = null;
+        var stat = Assert.Single(_rig.Stats.Items);
+        Assert.Equal("dev", stat.ProfileId);
+        Assert.Equal(TimeSpan.FromHours(1), stat.Duration);
+        Assert.True(stat.AutoStarted);
+        Assert.Equal(1, stat.SuspendedCount);
     }
 }

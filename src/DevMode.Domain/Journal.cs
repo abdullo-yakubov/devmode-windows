@@ -6,6 +6,7 @@ public enum ChangeKind
     ProcessSuspended,
     ProcessThrottled,
     PowerSchemeChanged,
+    ServiceStopped,
 }
 
 /// <summary>
@@ -35,5 +36,34 @@ public sealed class JournalSession
 
     public DateTimeOffset StartedAt { get; init; } = DateTimeOffset.UtcNow;
 
+    /// <summary>Режим включил авто-режим агента, а не ты: тогда агент может и выключить его сам.</summary>
+    public bool AutoStarted { get; init; }
+
+    /// <summary>Свободная память до включения режима — для отчёта об экономии.</summary>
+    public long AvailableBytesBefore { get; set; }
+
+    /// <summary>Свободная память сразу после включения режима.</summary>
+    public long AvailableBytesAfter { get; set; }
+
+    public int SuspendedCount { get; set; }
+
     public List<JournalEntry> Entries { get; init; } = [];
+}
+
+/// <summary>Итог одной сессии режима — строка в статистике для отчёта за день.</summary>
+/// <param name="ProfileId">Какой профиль был включён.</param>
+/// <param name="StartedAt">Когда включили.</param>
+/// <param name="EndedAt">Когда выключили.</param>
+/// <param name="FreedBytes">Сколько памяти освободилось при включении.</param>
+/// <param name="SuspendedCount">Сколько процессов спало.</param>
+/// <param name="AutoStarted">Включил ли режим авто-режим.</param>
+public sealed record SessionStat(
+    string ProfileId,
+    DateTimeOffset StartedAt,
+    DateTimeOffset EndedAt,
+    long FreedBytes,
+    int SuspendedCount,
+    bool AutoStarted)
+{
+    public TimeSpan Duration => EndedAt - StartedAt;
 }
